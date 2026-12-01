@@ -19,7 +19,8 @@ public static class TeamsSelectionTests
     public static void Run()
     {
         VerifyWorkItemSourceSelections();
-        VerifyHiloGitSelection();
+        VerifyGitSelection("HDInsight", "HDInsight-Hilo", "master");
+        VerifyGitSelection("A365", "SynapseES-Ev2", "main");
         var component = new AnalysisOptions();
         VerifyAll(component);
         Require((string)Get(component, "selectedView")! == "details"
@@ -149,13 +150,13 @@ public static class TeamsSelectionTests
         }
     }
 
-    private static void VerifyHiloGitSelection()
+    private static void VerifyGitSelection(string project, string repository, string branch)
     {
-        const string combination = "msdata : HDInsight : HDInsight-Hilo : master";
+        var combination = $"msdata : {project} : {repository} : {branch}";
         Require(Options("gitCommitCombinationOptions")
-            .Where(option => option.Contains(" : HDInsight-Hilo : ", StringComparison.Ordinal))
+            .Where(option => option.Contains($" : {repository} : ", StringComparison.Ordinal))
             .SequenceEqual(new[] { combination }),
-            "HDInsight-Hilo must have exactly one source option, qualified by project and master branch.");
+            $"{repository} must have exactly one source option, qualified by project and {branch} branch.");
         foreach (var view in new[] { "details", "trends", "teams" })
         {
             var component = PreparedComponent("gitCommits");
@@ -165,22 +166,22 @@ public static class TeamsSelectionTests
             Call(component, "OnGitSourcesChanged", chosen);
             var sources = (List<(string Org, string Project, string Repo, string Branch)>)
                 Call(component, "ParseSelectedGitCommitCombinations")!;
-            Require(sources.SequenceEqual(new[] { ("msdata", "HDInsight", "HDInsight-Hilo", "master") }),
-                $"{view} must preserve the master-only HDInsight-Hilo selection.");
+            Require(sources.SequenceEqual(new[] { ("msdata", project, repository, branch) }),
+                $"{view} must preserve the {repository}/{branch} selection.");
             Call(component, "BeginReportExportContext", 2);
             var captured = Request(component).Sources.Single();
-            Require(captured.Organization == "msdata" && captured.Project == "HDInsight"
-                && captured.Scope == "HDInsight-Hilo" && captured.Branch == "master",
-                "Git analysis and export must retain HDInsight-Hilo's captured master branch.");
-            Call(component, "OnGitRepositoryChanged", new ChangeEventArgs { Value = "HDInsight-Hilo" });
-            Require((string)Get(component, "selectedTargetBranch")! == "master"
-                && (bool)Call(component, "IsMasterBranchApplicable")!
-                && !(bool)Call(component, "IsMainBranchApplicable")!
+            Require(captured.Organization == "msdata" && captured.Project == project
+                && captured.Scope == repository && captured.Branch == branch,
+                $"Git analysis and export must retain {repository}'s captured {branch} branch.");
+            Call(component, "OnGitRepositoryChanged", new ChangeEventArgs { Value = repository });
+            Require((string)Get(component, "selectedTargetBranch")! == branch
+                && (bool)Call(component, "IsMasterBranchApplicable")! == (branch == "master")
+                && (bool)Call(component, "IsMainBranchApplicable")! == (branch == "main")
                 && !(bool)Call(component, "IsDevelopBranchApplicable")!
                 && !(bool)Call(component, "IsDeveloperBranchApplicable")!
                 && !(bool)Call(component, "IsRelease32BranchApplicable")!
                 && !(bool)Call(component, "IsSpark35MntBranchApplicable")!,
-                "The repository branch helpers must allow only master for HDInsight-Hilo.");
+                $"The repository branch helpers must allow only {branch} for {repository}.");
         }
     }
 

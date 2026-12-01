@@ -80,7 +80,8 @@ public static class SelectionAnalysisTests
             foreach (var view in new[] { "details", "trends" })
             {
                 Set(component, "selectedView", view);
-                Require(((List<string>)Get(component, property)!).SequenceEqual(options.Take(1)), "Each view must retain its original default selection.");
+                Require(((List<string>)Get(component, property)!).SequenceEqual(options.Take(1)),
+                    "Details and Trends must retain their original default selection; SynapseES-Ev2 is initially selected only in Teams.");
                 Set(component, property, new List<string> { options[0], options[^1] });
                 var confirmation = (string)Call(component, "BuildAnalysisParametersHtml")!;
                 Require(confirmation.Contains("Selections (2)") && !confirmation.Contains("Manager Filter")

@@ -20,6 +20,9 @@ internal sealed class DetailedReportNavigation
     private readonly List<(int Position, string Id)> targets = [];
     private readonly List<(int Start, int End)> personSections = [];
     private readonly List<(int Start, int End)> itemSections = [];
+    private readonly List<(int Start, int End)> gitRepositorySections = [];
+    private readonly List<(int Start, int End)> gitMemberSummarySections = [];
+    private readonly List<int> gitSummaryNotes = [];
     private readonly Dictionary<int, ReadOnlyMemory<char>> itemHeadingTitles = [];
     private readonly List<(int Start, int End)> contextSections = [];
     private readonly List<(int Start, int End)> queueSections = [];
@@ -70,6 +73,9 @@ internal sealed class DetailedReportNavigation
         }
     }
     internal void ContextSection(int start, int end) => contextSections.Add((start, end));
+    internal void GitRepositorySection(int start, int end) => gitRepositorySections.Add((start, end));
+    internal void GitMemberSummarySection(int start, int end) => gitMemberSummarySections.Add((start, end));
+    internal void GitSummaryNotes(int position) => gitSummaryNotes.Add(position);
     internal void QueueSection(int start, int end) => queueSections.Add((start, end));
     internal void OwnerSection(int start, int end) => ownerSections.Add((start, end));
     internal void RecordHeading(int position, ReadOnlyMemory<char> title, int level) => recordHeadings.Add((position, title, level));
@@ -137,6 +143,17 @@ internal sealed class DetailedReportNavigation
         blocks.Sort((left, right) => left.Span.Start.CompareTo(right.Span.Start));
         ApplySections(body, personSections, DetailedReportPresentation.PersonSectionStartKey, DetailedReportPresentation.PersonSectionEndKey, 3);
         ApplySections(body, itemSections, DetailedReportPresentation.ItemSectionStartKey, DetailedReportPresentation.ItemSectionEndKey, 4, 5);
+        ApplySections(body, gitRepositorySections, DetailedReportPresentation.GitRepositoryStartKey, DetailedReportPresentation.GitRepositoryEndKey);
+        ApplySections(body, gitMemberSummarySections, DetailedReportPresentation.GitMemberSummaryStartKey, DetailedReportPresentation.GitMemberSummaryEndKey);
+        var notesIndex = 0;
+        foreach (var notesPosition in gitSummaryNotes)
+        {
+            token.ThrowIfCancellationRequested();
+            while (notesIndex < body.Count && body[notesIndex].Span.Start < notesPosition) notesIndex++;
+            if (notesIndex == body.Count || body[notesIndex].Span.Start > notesPosition + 1 || body[notesIndex] is not ParagraphBlock)
+                throw new InvalidOperationException("The detailed report could not locate its recorded Git summary notes.");
+            body[notesIndex].SetData(DetailedReportPresentation.GitSummaryNotesKey, true);
+        }
         ApplySections(body, contextSections, DetailedReportPresentation.ContextSectionStartKey, DetailedReportPresentation.ContextSectionEndKey, 2);
         ApplySections(body, queueSections, DetailedReportPresentation.QueueSectionStartKey, DetailedReportPresentation.QueueSectionEndKey, 4);
         ApplySections(body, ownerSections, DetailedReportPresentation.OwnerSectionStartKey, DetailedReportPresentation.OwnerSectionEndKey, 3, 5);

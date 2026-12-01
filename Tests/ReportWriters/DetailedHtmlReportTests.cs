@@ -94,7 +94,7 @@ public static class DetailedHtmlReportTests
                         || snapshot.Request.Analysis == "workItems"
                             && target == $"\U0001F464 {member.DisplayName}: 0 work item(s) completed"
                         || snapshot.Request.Analysis == "gitCommits"
-                            && target == $"\U0001F464 {member.DisplayName}: 0 commit"
+                            && target == $"\U0001F464 {member.DisplayName}: 0 commit (+0/-0/0 files)"
                         || snapshot.Request.Analysis == "incidentManagement"
                             && Target(html, roster[index].Href).Tag == "tr"
                             && snapshot.Request.Roster.Count(other => other.Name == member.Name) == 1
@@ -126,7 +126,7 @@ public static class DetailedHtmlReportTests
 
         var prOnly = HtmlDetailedReportWriter.Write(git with { Commits = [], PullRequests = [git.PullRequests[0]] });
         var prTarget = Target(prOnly, RosterLinks(prOnly)[0].Href);
-        Require(prTarget.Tag == "h3" && prTarget.Text.EndsWith(": 0 commit", StringComparison.Ordinal)
+        Require(prTarget.Tag == "h3" && prTarget.Text.EndsWith(": 0 commit (+0/-0/0 files)", StringComparison.Ordinal)
             && !prOnly.Contains("Completed PR evidence", StringComparison.Ordinal)
             && !Links(prOnly).Any(link => link.Href == git.PullRequests[0].Url),
             "A PR-only member must retain their zero-commit destination without the redundant PR evidence section or links.");
@@ -140,7 +140,7 @@ public static class DetailedHtmlReportTests
             SkippedSources = [new(missing.Key, "HTTP 404")]
         });
         Require(RosterLinks(partialPrOnly).All(link => Target(partialPrOnly, link.Href).Tag == "h3"
-                && Target(partialPrOnly, link.Href).Text.EndsWith(": 0 commit", StringComparison.Ordinal))
+                && Target(partialPrOnly, link.Href).Text.EndsWith(": 0 commit (files unavailable)", StringComparison.Ordinal))
             && partialPrOnly.Contains("not evidence of zero activity", StringComparison.Ordinal)
             && partialPrOnly.Contains("Person headings count collected commits only.", StringComparison.Ordinal),
             "PR-only members in partial collections need zero collected-commit destinations with explicit unavailable-data disclosures, never removed evidence rows.");

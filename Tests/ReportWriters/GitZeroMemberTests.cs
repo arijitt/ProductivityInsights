@@ -46,7 +46,7 @@ public static class GitZeroMemberTests
         Check(pair, [idle]);
         var pairMain = MainElement(HtmlDetailedReportWriter.Write(pair));
         Require(Target(pairMain, manager) == Target(pairMain, contributor)
-            && !Target(pairMain, manager).Value.EndsWith(": 0 commit", StringComparison.Ordinal)
+            && !IsZeroHeading(Target(pairMain, manager).Value)
             && pairMain.Descendants("details").Count(element => Class(element, "report-person-details")) == 2,
             "Shared author/committer participants must link to their real commit group, never receive duplicate zero-commit headings.");
 
@@ -102,7 +102,7 @@ public static class GitZeroMemberTests
                 if (!unavailable.Contains(heading)) continue;
                 Require(skipped.Request.Roster.Count(other => other.Name == member.Name) > 1
                     ? heading.Value.Contains(member.Name, StringComparison.Ordinal) && heading.Value.Contains(member.Email!, StringComparison.Ordinal)
-                    : heading.Value == $"\U0001F464 {member.DisplayName}: 0 commit",
+                    : heading.Value == $"\U0001F464 {member.DisplayName}: 0 commit (files unavailable)",
                     "Unavailable members must use the same compact name heading, qualifying duplicate display names.");
             }
             Require(ReportFoldMarkup.Parse(html).Count(fold => fold.Kind == "item") == document.Commits.Length
@@ -153,9 +153,9 @@ public static class GitZeroMemberTests
             Require(main.Descendants("h3").Where(element => Class(element, "report-person-heading"))
                 .Select(heading => heading.Value).SequenceEqual(new[]
                 {
-                    "\U0001F464 First Tie: 2 commits", "\U0001F464 Second Tie: 2 commits",
-                    "\U0001F464 One Commit: 1 commit", $"\U0001F464 {manager.DisplayName}: 0 commit",
-                    "\U0001F464 Idle Member: 0 commit"
+                    "\U0001F464 First Tie: 2 commits (+0/-0/2 files)", "\U0001F464 Second Tie: 2 commits (+0/-0/2 files)",
+                    "\U0001F464 One Commit: 1 commit (+0/-0/1 files)", $"\U0001F464 {manager.DisplayName}: 0 commit (+0/-0/0 files)",
+                    "\U0001F464 Idle Member: 0 commit (+0/-0/0 files)"
                 }),
                 "Person sections must sort by distinct commit count, not PRs or lines, preserving captured order for ties and putting zero members last.");
         }
@@ -184,13 +184,19 @@ public static class GitZeroMemberTests
             var duplicateName = snapshot.Request.Roster.Count(other => other.Name == member.Name) > 1;
             Require(Class(heading, "report-person-heading") && Class(person, "report-person-details")
                 && heading.Value.StartsWith("\U0001F464 ", StringComparison.Ordinal)
-                && heading.Value.EndsWith(": 0 commit", StringComparison.Ordinal)
+                && heading.Value.EndsWith(": 0 commit (+0/-0/0 files)", StringComparison.Ordinal)
                 && (duplicateName ? heading.Value.Contains(member.Name, StringComparison.Ordinal)
                         && heading.Value.Contains(member.Email!, StringComparison.Ordinal)
-                    : heading.Value == $"\U0001F464 {member.DisplayName}: 0 commit")
-                && !content.Elements().Any() && string.IsNullOrWhiteSpace(content.Value)
+                    : heading.Value == $"\U0001F464 {member.DisplayName}: 0 commit (+0/-0/0 files)")
+                && content.Elements().Count() == 1
+                && Class(content.Elements().Single(), "report-git-member-summary")
+                && content.Value.Contains("Total Commits: 0", StringComparison.Ordinal)
+                && content.Value.Contains("Total Lines Added: +0", StringComparison.Ordinal)
+                && content.Value.Contains("Total Lines Deleted: -0", StringComparison.Ordinal)
+                && content.Value.Contains("Total Files Changed: 0", StringComparison.Ordinal)
+                && !content.Descendants("details").Any()
                 && main.Elements().TakeWhile(element => element != summary).Contains(person),
-                "Roster links must lead to normal, name-only counted headings in the main person list, with no extra body, line totals or identity fallback; duplicate names remain qualified.");
+                "Roster links must lead to normal counted headings and a zero-contribution summary, without invented commit details or identity fallback; duplicate names remain qualified.");
         }
         Require(!html.Contains("No collected detail section is attributed to this roster member", StringComparison.Ordinal)
             && !main.Descendants("activity").Any()
@@ -225,7 +231,10 @@ public static class GitZeroMemberTests
     }
 
     private static XElement[] ZeroHeadings(XElement main) => main.Descendants("h3")
-        .Where(element => Class(element, "report-person-heading") && element.Value.EndsWith(": 0 commit", StringComparison.Ordinal)).ToArray();
+        .Where(element => Class(element, "report-person-heading") && IsZeroHeading(element.Value)).ToArray();
+
+    private static bool IsZeroHeading(string value) => value.EndsWith(": 0 commit (+0/-0/0 files)", StringComparison.Ordinal)
+        || value.EndsWith(": 0 commit (files unavailable)", StringComparison.Ordinal);
     private static XElement MainElement(string html) =>
         XElement.Parse(html[html.IndexOf("<main>", StringComparison.Ordinal)..(html.IndexOf("</main>", StringComparison.Ordinal) + 7)]);
     private static bool Class(XElement element, string name) => ((string?)element.Attribute("class"))?.Split(' ').Contains(name) == true;

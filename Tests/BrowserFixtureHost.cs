@@ -56,6 +56,7 @@ internal static class BrowserFixtureHost
                 "dev@example.test", unkeyed: fixture == "incident-unkeyed-export", queryDelay: TimeSpan.FromMilliseconds(750));
         else
             builder.Services.AddScoped<IReportCollector>(_ => new FixtureCollector(fixture));
+        builder.Services.AddSingleton<ProductivityInsights.Services.GitTiming.IGitCommitTimingCollector, GitCommitTimingTests.FixtureCollector>();
         builder.Services.AddSingleton<IComponentActivator>(new FixtureActivator(fixture, featureRegistry));
         var app = builder.Build();
         app.UseStaticFiles();
@@ -97,6 +98,21 @@ internal static class BrowserFixtureHost
             var analysis = fixture is "incident-available-export" or "incident-unkeyed-export" or "incident-active-groups" ? "incidentManagement"
                 : fixture is "workItems" or "incidentManagement" ? fixture : "gitCommits";
             var component = ExportIntegrationTests.PreparedComponent(analysis);
+            if (fixture.StartsWith("git-timing-", StringComparison.Ordinal))
+            {
+                ExportIntegrationTests.Set(component, "selectedView", fixture["git-timing-".Length..]);
+                ExportIntegrationTests.Set(component, "SelectedGitSources", new List<string> { "msdata : A365 : BBC-VHD : master" });
+                ExportIntegrationTests.Set(component, "commitCollection", new Models.CommitChanges.CommitCollection
+                {
+                    count = 3,
+                    value = Enumerable.Range(0, 3).Select(index => new Models.CommitChanges.CommitValue
+                    {
+                        commitId = index.ToString("x40"),
+                        author = new() { name = "Example Contributor", email = "dev@example.test" },
+                        committer = new() { name = "Example Contributor", email = "dev@example.test" }
+                    }).ToList()
+                });
+            }
             if (fixture == "incident-active-groups")
                 ExportIntegrationTests.Set(component, "selectedOwningTeams", new List<string>
                 {
@@ -119,6 +135,8 @@ internal static class BrowserFixtureHost
                 ExportIntegrationTests.Call(component, "BeginReportExportContext", 1);
                 ExportIntegrationTests.Call(component, "CompleteReportExportContext", 1, true);
             }
+            if (fixture.StartsWith("git-timing-", StringComparison.Ordinal))
+                GitCommitTimingTests.SeedInlineDetails(component);
             if (analysis == "workItems")
                 ExportIntegrationTests.Set(component, "contributorDetails", new Dictionary<string, string>
                 {
@@ -178,7 +196,10 @@ internal static class BrowserFixtureHost
                 if (collections > 2)
                     throw new InvalidOperationException("A fully collected export should reuse its snapshot.");
             }
-            var snapshot = ExportIntegrationTests.Snapshot(request, fixture == "large" ? 5000 : 2);
+            var snapshot = ExportIntegrationTests.Snapshot(request, fixture == "large" ? 5000
+                : fixture.StartsWith("git-timing-", StringComparison.Ordinal) ? 3 : 2);
+            if (fixture.StartsWith("git-timing-", StringComparison.Ordinal))
+                return await GitCommitTimingTests.AddTimingAsync(snapshot, cancellationToken);
             if (fixture == "incident-active-groups")
             {
                 var active = snapshot.Incidents[0] with

@@ -130,6 +130,7 @@ public sealed record ReportSkippedSource(string SourceKey, string Reason);
 
 public sealed record ReportSnapshot
 {
+    public ImmutableArray<ProductivityInsights.Models.GitTiming.GitCommitTiming>? CommitTimings { get; init; }
     public ProductivityInsights.Models.FeatureRegistry.FeatureRegistrySnapshot? FeatureRegistry { get; init; }
     public required ReportRequest Request { get; init; }
     public required DateTimeOffset AsOf { get; init; }

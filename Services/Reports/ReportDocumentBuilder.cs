@@ -590,6 +590,7 @@ public static class ReportDocumentBuilder
                     throw new InvalidOperationException($"Commit {item.EntityKey} has invalid negative file line counts.");
             }
         }
+        GitReportTiming.Validate(snapshot, budget, token);
         foreach (var item in snapshot.PullRequests)
         {
             budget.Record(item.SourceKey, item.Organization, item.RepositoryId, item.Title, item.TargetBranch, item.Url);

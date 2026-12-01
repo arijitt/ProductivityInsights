@@ -1,0 +1,60 @@
+@using ProductivityInsights.Services.GitTiming
+@implements IDisposable
+@inject IGitCommitTimingCollector Collector
+@inject ILogger<GitCommitTimingLoader> Logger
+
+@code {
+    [Parameter, EditorRequired] public GitCommitTimingState State { get; set; } = default!;
+    [Parameter] public EventCallback<GitCommitTimingState> Changed { get; set; }
+    public bool IsLoading { get; private set; }
+    private GitCommitTimingState? current;
+    private CancellationTokenSource? cancellation;
+    private bool disposed;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReferenceEquals(current, State)) return;
+        cancellation?.Cancel();
+        current = State;
+        IsLoading = false;
+        if (State.Results is null && State.Error is null) await RetryAsync();
+        else await Changed.InvokeAsync(State);
+    }
+
+    public async Task RetryAsync()
+    {
+        cancellation?.Cancel();
+        using var operation = new CancellationTokenSource();
+        cancellation = operation;
+        var state = State;
+        state.Error = null;
+        IsLoading = true;
+        try
+        {
+            var result = await Collector.CollectAsync(state.Requests, operation.Token);
+            if (Current()) state.Results = result;
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Commit PR timing collection failed");
+            if (Current()) state.Error = exception.Message;
+        }
+        finally
+        {
+            if (Current())
+            {
+                IsLoading = false;
+                await Changed.InvokeAsync(state);
+            }
+            if (ReferenceEquals(cancellation, operation)) cancellation = null;
+        }
+        bool Current() => !disposed && !operation.IsCancellationRequested && ReferenceEquals(State, state);
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        cancellation?.Cancel();
+    }
+}

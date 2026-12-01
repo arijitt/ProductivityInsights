@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 using ProductivityInsights.Options;
 using ProductivityInsights.Utilities;
+using ProductivityInsights.Services.GitTiming;
 
 namespace ProductivityInsights.Services.Reports;
 
@@ -11,6 +12,7 @@ public static class ReportServiceRegistration
 {
     public static IServiceCollection AddReportExports(this IServiceCollection services, IConfiguration configuration)
     {
+        services.AddGitCommitTimings();
         services.AddHttpClient("ReportExportAdo", client => client.Timeout = TimeSpan.FromMinutes(3));
         services.AddScoped(provider => new AdoReportCollector(
             provider.GetRequiredService<IHttpClientFactory>().CreateClient("ReportExportAdo"),
@@ -34,7 +36,8 @@ public static class ReportServiceRegistration
         services.AddScoped<IReportCollector>(provider => new ReportCollectionService(
             () => provider.GetRequiredService<AdoReportCollector>(),
             () => provider.GetRequiredService<IncidentReportCollector>(),
-            () => provider.GetRequiredKeyedService<AdoReportCollector>("workItems")));
+            () => provider.GetRequiredKeyedService<AdoReportCollector>("workItems"),
+            () => provider.GetRequiredService<IGitCommitTimingCollector>()));
         return services;
     }
 

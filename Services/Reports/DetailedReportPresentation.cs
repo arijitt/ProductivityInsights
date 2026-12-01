@@ -26,13 +26,18 @@ internal static class DetailedReportPresentation
     internal static readonly object OwnerSectionEndKey = new();
     internal static readonly object RecordHeadingLevelKey = new();
     internal static readonly object ItemFieldsKey = new();
+    internal static readonly object GitRepositoryStartKey = new();
+    internal static readonly object GitRepositoryEndKey = new();
+    internal static readonly object GitMemberSummaryStartKey = new();
+    internal static readonly object GitMemberSummaryEndKey = new();
+    internal static readonly object GitSummaryNotesKey = new();
 
     internal static void Configure(HtmlRenderer renderer, string markdown, CancellationToken token, bool workItemDetails,
-        bool featureRegistryDetails = false)
+        bool featureRegistryDetails = false, bool gitTeamDetails = false)
     {
         renderer.ObjectRenderers.Insert(0, new ReportDocumentRenderer(token));
-        renderer.ObjectRenderers.Insert(0, new ReportParagraphRenderer(markdown, token, workItemDetails, featureRegistryDetails));
-        renderer.ObjectRenderers.Insert(0, new ReportLiteralRenderer(workItemDetails, featureRegistryDetails));
+        renderer.ObjectRenderers.Insert(0, new ReportParagraphRenderer(markdown, token, workItemDetails, featureRegistryDetails, gitTeamDetails));
+        renderer.ObjectRenderers.Insert(0, new ReportLiteralRenderer(workItemDetails, featureRegistryDetails, gitTeamDetails));
         renderer.ObjectRenderers.Insert(0, new ReportTableRenderer());
     }
 
@@ -43,6 +48,10 @@ internal static class DetailedReportPresentation
             foreach (var block in document)
             {
                 token.ThrowIfCancellationRequested();
+                if (block.GetData(GitRepositoryStartKey) is true)
+                    renderer.WriteLine("<section class=\"report-git-repository\">");
+                if (block.GetData(GitMemberSummaryStartKey) is true)
+                    renderer.WriteLine("<section class=\"report-git-member-summary\">");
                 var kind = block.GetData(PersonSectionStartKey) is true ? "person"
                     : block.GetData(ItemSectionStartKey) is true ? "item"
                     : block.GetData(ContextSectionStartKey) is true ? "context"
@@ -59,6 +68,10 @@ internal static class DetailedReportPresentation
                 else renderer.Write(block);
                 if (block.GetData(ItemSectionEndKey) is true)
                     renderer.WriteLine("</div></details>");
+                if (block.GetData(GitRepositoryEndKey) is true)
+                    renderer.WriteLine("</section>");
+                if (block.GetData(GitMemberSummaryEndKey) is true)
+                    renderer.WriteLine("</section>");
                 if (block.GetData(PersonSectionEndKey) is true)
                     renderer.WriteLine("</div></details>");
                 if (block.GetData(ContextSectionEndKey) is true)
@@ -82,7 +95,7 @@ internal static class DetailedReportPresentation
     }
 
     private sealed class ReportParagraphRenderer(string markdown, CancellationToken token, bool workItemDetails,
-        bool featureRegistryDetails) : ParagraphRenderer
+        bool featureRegistryDetails, bool gitTeamDetails) : ParagraphRenderer
     {
         protected override void Write(HtmlRenderer renderer, ParagraphBlock paragraph)
         {
@@ -131,7 +144,7 @@ internal static class DetailedReportPresentation
                 renderer.WriteLine("</" + tag + ">");
                 return;
             }
-            if (paragraph.GetData(ItemFieldsKey) is not true
+            if (paragraph.GetData(GitSummaryNotesKey) is not true && paragraph.GetData(ItemFieldsKey) is not true
                 && !(featureRegistryDetails && lines.Any(line => PlainText(line).TrimStart()
                     .StartsWith("\U0001F33F Source branch:", StringComparison.Ordinal)))
                 && !lines.Any(line => IsRule(line, '\u2500') || featureRegistryDetails && IsRule(line, '\u2501')
@@ -140,7 +153,8 @@ internal static class DetailedReportPresentation
                 base.Write(renderer, paragraph);
                 return;
             }
-            renderer.WriteLine("<div class=\"report-lines\">");
+            renderer.WriteLine(paragraph.GetData(GitSummaryNotesKey) is true
+                ? "<div class=\"report-git-summary-notes\">" : "<div class=\"report-lines\">");
             foreach (var line in lines)
                 WriteReportLine(renderer, line);
             renderer.WriteLine("</div>");
@@ -241,6 +255,7 @@ internal static class DetailedReportPresentation
             : text.StartsWith("\U0001F4C4 ", StringComparison.Ordinal) ? "report-file"
             : text.StartsWith("\U0001F4E6 ", StringComparison.Ordinal) || text.StartsWith("\U0001F4CA ", StringComparison.Ordinal)
                 || text.StartsWith("\U0001F4C1 ", StringComparison.Ordinal)
+                || gitTeamDetails && text.StartsWith("\u23F1\uFE0F Commit PR elapsed time", StringComparison.Ordinal)
                 || workItemDetails && text.StartsWith("\u23F1\uFE0F Time Analysis", StringComparison.Ordinal) ? "report-subheading"
             : text.StartsWith("\u2022 [", StringComparison.Ordinal) ? "report-work-item"
             : text.StartsWith("\u2022 ", StringComparison.Ordinal) ? "report-roster-member"
@@ -267,8 +282,13 @@ internal static class DetailedReportPresentation
         }
     }
 
-    private sealed class ReportLiteralRenderer(bool workItemDetails, bool featureRegistryDetails) : LiteralInlineRenderer
+    private sealed class ReportLiteralRenderer(bool workItemDetails, bool featureRegistryDetails, bool gitTeamDetails) : LiteralInlineRenderer
     {
+        private static readonly HashSet<string> GitSummaryLabels = new(StringComparer.Ordinal)
+        {
+            "Total Commits:", "Total Lines Added:", "Total Lines Deleted:", "Total Files Changed:",
+            "Total duration:", "Max duration:", "Min duration:", "Average duration:", "Median duration:"
+        };
         private static readonly HashSet<string> FeatureRegistryLabels = new(StringComparer.Ordinal)
         {
             "Source branch:", "Target branch:", "Created:", "Completed by:", "Completed:", "PR ID:"
@@ -317,6 +337,7 @@ internal static class DetailedReportPresentation
             var colon = remainder.IndexOf(':', labelStart);
             if (colon >= labelStart && colon - labelStart < 40
                 && (Labels.Contains(remainder[labelStart..(colon + 1)])
+                    || gitTeamDetails && GitSummaryLabels.Contains(remainder[labelStart..(colon + 1)])
                     || workItemDetails && hasIcon && WorkItemLabels.Contains(remainder[labelStart..(colon + 1)])
                     || featureRegistryDetails && hasIcon && FeatureRegistryLabels.Contains(remainder[labelStart..(colon + 1)])))
             {

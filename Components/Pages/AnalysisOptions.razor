@@ -201,6 +201,10 @@
                             </div>
                         }
                     }
+                    @if (selectedOption == "gitCommits" && selectedView != "trends" && displayedExportRun is { Completed: true, CommitTiming: { } timing })
+                    {
+                        <GitCommitTimingLoader @ref="gitTimingLoader" State="@timing" Changed="OnGitCommitTimingChanged" />
+                    }
                 </div>
             }
         </div>
@@ -1144,7 +1148,7 @@
         var mainBranchRepos = new[] { "workload-sparkcore", "workload-lakehouse", "workload-genericcomputemanager",
                                       "workload-vpaas", "fabric-libraries", "fabric-spark-load-testing-suite",
                                       "SparkRuntimeTSGs", "nebula", "impulse", "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc",
-                                      "AIAgents" };
+                                      "AIAgents", "SynapseES-Ev2" };
 
         // Repositories that use "master" branch
         var masterBranchRepos = new[] { "FeatureManagement", "aspaas", "wildfire-livy",
@@ -1214,7 +1218,7 @@
         var mainBranchRepos = new[] { "workload-sparkcore", "workload-lakehouse", "workload-genericcomputemanager", 
                                       "workload-vpaas", "fabric-libraries", "fabric-spark-load-testing-suite", 
                                       "SparkRuntimeTSGs", "nebula", "impulse", "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc",
-                                      "AIAgents" };
+                                      "AIAgents", "SynapseES-Ev2" };
         
         // Repositories that use "master" branch
         var masterBranchRepos = new[] { "FeatureManagement", "aspaas", "wildfire-livy", 
@@ -1261,7 +1265,7 @@
         var mainBranchRepos = new[] { "workload-sparkcore", "workload-lakehouse", "workload-genericcomputemanager", 
                                       "workload-vpaas", "fabric-libraries", "fabric-spark-load-testing-suite", 
                                       "SparkRuntimeTSGs", "nebula", "impulse", "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc",
-                                      "AIAgents" };
+                                      "AIAgents", "SynapseES-Ev2" };
         return mainBranchRepos.Contains(selectedGitRepository);
     }
 
@@ -1981,6 +1985,10 @@
                                                 </div>
                                                 <div class="mt-2">Loading commit details...</div>
                                             </div>
+                                        }
+                                        @if (CanRetryGitCommitTiming)
+                                        {
+                                            <button class="btn btn-primary mt-2" disabled="@(gitTimingLoader is null || gitTimingLoader.IsLoading)" @onclick="RetryGitCommitTimingAsync">Retry PR timing</button>
                                         }
                                     </div>
                                 </td>
@@ -3640,6 +3648,8 @@
 
     private async Task<string> GetCodeContributionDetails(string contributorName)
     {
+        var gitDetailRun = displayedExportRun;
+        var gitDetailVersion = analysisOperationVersion;
         if (commitCollection?.value == null || !commitCollection.value.Any())
         {
             return "<div class='commit-entry'><div class='commit-info'><em>No commits found.</em></div></div>";
@@ -3727,7 +3737,19 @@
             return $"<div class='commit-entry'><div class='commit-info'><em>No detailed commit information available for {contributorName}.</em></div></div>";
         }
 
+        RememberGitCommitDetails(gitDetailRun, gitDetailVersion, contributorName, gitCommitCollection);
+        return BuildCodeContributionDetails(contributorName, gitCommitCollection, gitDetailRun?.CommitTiming);
+    }
+
+    private string BuildCodeContributionDetails(string contributorName, GitCommitCollection gitCommitCollection, GitCommitTimingState? timing)
+    {
         var details = new System.Text.StringBuilder();
+        var chronologicalCommits = gitCommitCollection.Value
+            .OrderBy(commit => commit.CommitterDate == default ? DateTime.MaxValue : commit.CommitterDate)
+            .ThenBy(commit => commit.Organization, StringComparer.Ordinal)
+            .ThenBy(commit => commit.ProjectName, StringComparer.Ordinal)
+            .ThenBy(commit => commit.RepositoryId, StringComparer.Ordinal)
+            .ThenBy(commit => commit.CommitId, StringComparer.Ordinal).ToArray();
 
         // Calculate totals for contributor
         var totalAddedLines = gitCommitCollection.Value.Sum(c => c.AddedLines);
@@ -3741,13 +3763,14 @@
                .Append($"<div><strong>Total Commits:</strong> {totalCommits}</div>")
                .Append($"<div><strong>Total Lines Added:</strong> <span class='text-success'>+{totalAddedLines}</span></div>")
                .Append($"<div><strong>Total Lines Deleted:</strong> <span class='text-danger'>-{totalDeletedLines}</span></div>")
-               .Append($"<div><strong>Total Files Changed:</strong> {totalFilesChanged}</div>")
-               .Append("</div>");
+               .Append($"<div><strong>Total Files Changed:</strong> {totalFilesChanged}</div>");
+        AppendMemberGitTimingStatistics(details, chronologicalCommits, timing);
+        details.Append("</div>");
 
         // Add separator after summary
         details.Append("<hr class='my-3' style='border-top: 2px solid var(--bs-primary); opacity: 0.3;'/>");
 
-        foreach (var gitCommit in gitCommitCollection.Value)
+        foreach (var gitCommit in chronologicalCommits)
         {
             var commitDate = gitCommit.CommitterDate;
             var authorName = gitCommit.AuthorName ?? "Unknown";
@@ -3770,7 +3793,8 @@
                 details.Append($" &lt;{authorEmail}&gt;");
             }
             
-            details.Append($"<div class='commit-info'>✍️ <strong>Committer:</strong> {committerName}");
+            details.Append("</div>")
+                   .Append($"<div class='commit-info'>✍️ <strong>Committer:</strong> {committerName}");
 
             if (!string.IsNullOrEmpty(committerEmail))
             {
@@ -3782,6 +3806,8 @@
                    .Append($"<div class='commit-info'>💬 <strong>Message:</strong> {System.Web.HttpUtility.HtmlEncode(commitMessage)}</div>")
                    .Append($"<div class='commit-stats'>📊 <strong>Line Changes:</strong> <span class='text-success'>+{addedLines} additions</span>, <span class='text-danger'>-{deletedLines} deletions</span></div>")
                    .Append($"<div class='commit-info'><strong>📁 Files Changed:</strong> {filesChanged}</div>");
+
+            AppendInlineGitCommitTiming(details, gitCommit, timing);
 
             // Show changed files details
             if (gitCommit.ChangedFilesCommitTypes.Any())
@@ -3819,12 +3845,13 @@
             details.Append("</div>");
             
             // Add separator between commits except for the last one
-            if (gitCommit != gitCommitCollection.Value.Last())
+            if (gitCommit != chronologicalCommits[^1])
             {
                 details.Append("<hr class='commit-separator'/>");
             }
         }
 
+        AppendMemberGitCommitTimingTable(details, contributorName, chronologicalCommits, timing);
         return details.ToString();
     }
 
@@ -3902,7 +3929,7 @@
         ("msdata", "A365", new[]
         {
             "BBC-VHD", "BBC-Probes", "BBC", "SparkRuntimeTSGs", "marlin", "nebula", "impulse",
-            "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc", "AIAgents"
+            "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc", "AIAgents", "SynapseES-Ev2"
         }),
         ("msdata", "HDInsight", new[]
         {

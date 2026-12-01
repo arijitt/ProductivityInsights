@@ -144,13 +144,24 @@ public static class HtmlDetailedReportWriter
                     :is(.report-person-details,.report-item-details,.report-queue-details,.report-owner-details) > summary::before { display:none; }
                 }
                 """);
+        if (document.Snapshot.Request is { IsTeams: true, Analysis: "gitCommits" })
+            output.Append("""
+
+                .report-git-member-summary { margin:16px 0; padding:12px 16px; background:var(--panel); border-left:4px solid var(--accent); border-radius:4px; }
+                .report-git-member-summary .report-lines { margin:0; }
+                .report-git-summary-notes { margin-top:8px; font-size:.5em; color:var(--muted); }
+                .report-git-member-summary,.report-git-repository { margin-inline-start:48px; min-width:0; }
+                .report-git-repository > .report-item-details { margin-inline-start:24px; }
+                @media (max-width:700px) { .report-git-member-summary,.report-git-repository { margin-inline-start:24px; } .report-git-repository > .report-item-details { margin-inline-start:16px; } }
+                """);
         output.Append("\n</style>\n</head>\n<body>\n<main>\n");
         using var writer = new BoundedWriter(output);
         var renderer = new HtmlRenderer(writer);
         Pipeline.Setup(renderer);
         DetailedReportPresentation.Configure(renderer, markdown, token,
             workItemDetails: document.Snapshot.Request.IsTeams && document.Snapshot.Request.Analysis == "workItems",
-            featureRegistryDetails: document.Snapshot.FeatureRegistry is not null);
+            featureRegistryDetails: document.Snapshot.FeatureRegistry is not null,
+            gitTeamDetails: document.Snapshot.Request is { IsTeams: true, Analysis: "gitCommits" });
         codeBlocks.Configure(renderer);
         renderer.Render(body);
         writer.Flush();

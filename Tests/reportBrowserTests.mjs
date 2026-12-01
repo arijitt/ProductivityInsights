@@ -157,6 +157,109 @@ try {
     await cdp("Page.navigate", { url }, pageSession);
     if (fixture === "source-selection") {
         await runSourceSelectionBrowser({ url, evaluate, until, cdp, pageSession });
+    } else if (fixture.startsWith("git-timing-")) {
+        await until(() => evaluate("document.querySelector('.analysis-export-btn')?.disabled === false"), "interactive timing fixture");
+        assert.equal(await evaluate("document.querySelectorAll('.git-commit-timing').length"), 0, "The overall online timing table must be removed");
+        let timingText;
+        let durationSummaryText;
+        if (fixture !== "git-timing-trends") {
+            await until(() => evaluate("document.querySelectorAll('.member-git-timing tbody tr').length === 4 && document.querySelector('.analysis-export-btn')?.disabled === false"),
+                "member timing table");
+            timingText = await evaluate("document.querySelector('.member-git-timing').textContent");
+            for (const value of ["Opened (UTC)", "Merged (UTC)", "2026-07-08 19:00:00 UTC",
+                "2026-07-10 19:30:05 UTC", "48.50 hours", "no associated PR", "(active)", "not active engineering time"])
+                assert(timingText.includes(value), value + " missing from " + fixture);
+            const rows = await evaluate("[...document.querySelectorAll('.member-git-timing tbody tr')].map(row=>[...row.cells].map(cell=>cell.textContent.trim()))");
+            assert.deepEqual(rows.map(row => row[1]), [2,1,0,0].map(id => id.toString(16).padStart(40,"0")),
+                "The member table must order commits oldest to newest");
+            assert.deepEqual(rows.map(row => row[2]), rows.map(row => row[2]).sort());
+            assert.deepEqual(rows[1].slice(4), ["N/A","N/A","N/A"], "Direct commits must not acquire invented dates");
+            assert.deepEqual(rows[0].slice(5), ["N/A","N/A"], "Open PRs must not acquire a merge date or elapsed time");
+            assert(await evaluate("(() => { const table=document.querySelector('.member-git-timing');"
+                + "const entries=[...table.closest('.details-row').querySelectorAll('.commit-entry')];"
+                + "return !table.closest('.commit-entry') && entries.every(entry => entry.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING); })()"),
+                "The member table must follow all commits, outside the final commit wrapper");
+            assert(await evaluate("(() => { const divider=document.querySelector('.member-git-timing').previousElementSibling;"
+                + "return divider?.matches('hr.commit-separator') && divider.checkVisibility() && divider.getBoundingClientRect().height > 0; })()"),
+                "A visible horizontal separator must immediately precede the member timing section");
+            const statistics = await evaluate("[...document.querySelectorAll('.member-git-timing-statistics > div')]"
+                + ".map(row=>row.textContent)");
+            assert.deepEqual(statistics, ["Total duration: 97.00 hours", "Max duration: 48.50 hours",
+                "Min duration: 48.50 hours", "Average duration: 48.50 hours", "Median duration: 48.50 hours"],
+                "Duration statistics must use compact label: value lines");
+            assert.equal(await evaluate("document.querySelector('.member-git-timing-statistics h6 > span[aria-hidden=true]').textContent"),
+                "\u23F1\uFE0F", "The commit PR elapsed-time heading must have a stopwatch icon");
+            assert(await evaluate("(() => { const stats=document.querySelector('.member-git-timing-statistics');"
+                + "const summary=stats.closest('.contributor-summary');"
+                + "return summary?.querySelector('h6').textContent.includes('Summary for ') && !stats.closest('.member-git-timing')"
+                + " && stats.textContent.includes('Based on 2 distinct completed PRs')"
+                + " && (stats.compareDocumentPosition(summary.closest('.details-row').querySelector('.commit-entry')) & Node.DOCUMENT_POSITION_FOLLOWING); })()"),
+                "Completed-PR duration statistics must be inside the member's top Summary for panel, before all commits");
+            durationSummaryText = await evaluate("document.querySelector('.contributor-summary .member-git-timing-statistics').textContent");
+            const dates = await evaluate("[...document.querySelectorAll('.details-row .commit-entry')].map(entry=>[...entry.querySelectorAll('strong')]"
+                + ".find(node=>node.textContent==='Date:').parentElement.textContent.split('Date:')[1].trim())");
+            assert.deepEqual(dates, [...dates].sort(), "The expanded commit list must also be oldest-first");
+            const inline = await evaluate("[...document.querySelectorAll('.analysis-summary-table .commit-pr-timing')].map(node=>node.textContent)");
+            assert.equal(inline.length, 3, "Every expanded commit needs its own timing fields");
+            for (const value of ["Opened (UTC)", "Merged (UTC)", "2026-07-08 19:00:00 UTC", "48.50 hours"])
+                assert(inline[2].includes(value), "Expanded commit entry missing " + value);
+            const timingFields = ["Opened (UTC):", "Merged (UTC):", "Elapsed PR time:"];
+            const inlineFields = await evaluate("[...document.querySelectorAll('.analysis-summary-table .commit-pr-timing')]"
+                + ".map(entry=>[...entry.querySelectorAll('.commit-info strong')].map(label=>label.textContent))");
+            assert.deepEqual(inlineFields, [timingFields, timingFields, [...timingFields, ...timingFields]],
+                "Inline timings must retain every PR's dates and duration without repeated source or PR labels");
+            const timingIcons = ["\u{1F680}", "\u{1F500}", "\u23F1\uFE0F"];
+            const inlineIcons = await evaluate("[...document.querySelectorAll('.analysis-summary-table .commit-pr-timing')]"
+                + ".map(entry=>[...entry.querySelectorAll('.commit-info > span[aria-hidden=true]')].map(icon=>icon.textContent))");
+            assert.deepEqual(inlineIcons, [timingIcons, timingIcons, [...timingIcons, ...timingIcons]],
+                "Every timing field must have its rocket, merge, or stopwatch icon without altering its accessible label");
+            assert(rows[2][3].includes("#17") && rows[3][3].includes("#18"), "PR details must remain in the member timing table");
+            assert(inline[1].includes("Opened (UTC): N/A") && inline[1].includes("Merged (UTC): N/A")
+                && inline[1].includes("Elapsed PR time: N/A"));
+            assert(inline[0].includes("Merged (UTC): N/A") && inline[0].includes("Elapsed PR time: N/A"));
+            assert(await evaluate("document.querySelector('.analysis-summary-table').textContent.includes('2 more files')"),
+                "Inline timing must preserve the compact changed-file preview");
+        }
+        await evaluate("[...document.querySelectorAll('.nav-tabs button')].find(button=>button.textContent.trim()==='Work Items').click()");
+        await until(() => evaluate("[...document.querySelectorAll('.nav-tabs button.active')].some(button=>button.textContent.trim()==='Work Items') && !document.querySelector('.member-git-timing')"),
+            "hide member timing on another analysis");
+        await evaluate("[...document.querySelectorAll('.nav-tabs button')].find(button=>button.textContent.trim()==='Git Commits').click()");
+        if (fixture !== "git-timing-trends") {
+            await until(() => evaluate("document.querySelectorAll('.member-git-timing tbody tr').length === 4"), "restore member timing");
+            assert.equal(await evaluate("document.querySelector('.member-git-timing').textContent"), timingText);
+            assert.equal(await evaluate("document.querySelector('.contributor-summary .member-git-timing-statistics').textContent"), durationSummaryText,
+                "Cached analyses must restore duration statistics in the member's top summary");
+        }
+        await evaluate("window.timingSave={closed:false}; window.showSaveFilePicker=async()=>({"
+            + "async createWritable(){return {"
+            + "async write(value){window.timingSave.bytes=await new Blob([value]).arrayBuffer();},"
+            + "async close(){window.timingSave.closed=true;}, async abort(){}"
+            + "};}})");
+        await clickExport();
+        await until(() => evaluate("window.timingSave.closed"), "save timing archive");
+        const files = unzip(Buffer.from(await evaluate("Array.from(new Uint8Array(window.timingSave.bytes))")));
+        assert.equal(files.size, 2);
+        for (const [name, content] of files) {
+            const html = content.toString("utf8");
+            for (const value of ["Opened (UTC)", "Merged (UTC)", "48.50 hours", "no associated PR"])
+                assert(html.includes(value), name + " missing " + value);
+            const hasTimingSummary = fixture === "git-timing-teams" && name.endsWith("_Detailed.html");
+            assert.equal(html.includes("TEAM CODE COMMIT TIME STATISTICS"), hasTimingSummary,
+                "Only the Teams detailed download must gain the member timing summary table");
+            if (hasTimingSummary) {
+                const rows = await evaluate(`(() => {
+                    const report=new DOMParser().parseFromString(${JSON.stringify(html)},'text/html');
+                    const heading=[...report.querySelectorAll('main > h2')].find(node=>node.textContent.includes('TEAM CODE COMMIT TIME STATISTICS'));
+                    return [...heading.nextElementSibling.querySelectorAll('tbody tr')].map(row=>[...row.cells].map(cell=>cell.textContent));
+                })()`);
+                assert.deepEqual(rows.find(row=>row[0]==="Example Contributor"),
+                    ["Example Contributor","2","97.00 hours","48.50 hours","48.50 hours","48.50 hours","48.50 hours"],
+                    "The exported table must use captured completed-PR durations and exclude the active PR");
+                assert.deepEqual(rows.find(row=>row[0]==="Example Manager"),
+                    ["Example Manager","0","N/A","N/A","N/A","N/A","N/A"],
+                    "Members with no associated completed PRs must not acquire zero-hour durations");
+            }
+        }
     } else if (fixture === "teams-select-all") {
         const navigate = async label => {
             await until(() => evaluate(`([...document.querySelectorAll('.nav-tabs button')].find(button=>
@@ -216,7 +319,7 @@ try {
         await checkFetchButton(".selected-manager-chip button");
         await evaluate("[...document.querySelectorAll('.manager-selection button')].find(button=>button.textContent.includes('Clear')).click()");
         await until(() => evaluate("!document.querySelector('.selected-manager-chip')"), "cleared fixture manager");
-        const tabs = [["Work Items",17],["Git Commits",24],["Incident Resolutions",5]];
+        const tabs = [["Work Items",17],["Git Commits",25],["Incident Resolutions",5]];
         for (const [label, total] of tabs) {
             await open(label);
             assert.deepEqual(await selection(), {total,selected:total,all:"true"}, label + " must default to Select All");
@@ -583,7 +686,8 @@ try {
                                 linked:[...document.querySelectorAll('.report-member-link')].some(link=>link.hash==='#'+heading.id)
                             })),
                         zeroGitPeople:[...document.querySelectorAll('h3.report-person-heading')]
-                            .filter(heading=>heading.textContent.endsWith(': 0 commit'))
+                            .filter(heading=>heading.textContent.endsWith(': 0 commit (+0/-0/0 files)')
+                                || heading.textContent.endsWith(': 0 commit (files unavailable)'))
                             .map(heading=>({
                                 heading:heading.textContent,
                                 content:heading.closest('.report-person-details').querySelector(':scope > .report-person-content').textContent.trim(),
@@ -591,6 +695,54 @@ try {
                                 beforeSummary:!!(heading.compareDocumentPosition([...document.querySelectorAll('h2')].find(section=>
                                     section.textContent.includes('TEAM CODE COMMIT SUMMARY BY REPOSITORY')))&Node.DOCUMENT_POSITION_FOLLOWING)
                             })),
+                        gitFileTotals:(()=>{
+                            const heading=[...document.querySelectorAll('main > h2')].find(node=>node.textContent==='Distinct Git totals');
+                            const list=heading?.nextElementSibling;
+                            if (list?.tagName!=='UL') return [];
+                            return [...list.children].map(item=>{
+                                const label=item.querySelector('strong')?.textContent;
+                                return [label,item.textContent.slice(label?.length??0).trim()];
+                            }).filter(([label])=>['Files added:','Files deleted:','Files edited:'].includes(label));
+                        })(),
+                        gitTimingSummary:(()=>{
+                            const heading=[...document.querySelectorAll('main > h2')].find(node=>node.textContent.includes('TEAM CODE COMMIT TIME STATISTICS'));
+                            if (!heading) return null;
+                            const summary=[...document.querySelectorAll('main > h2')].find(node=>node.textContent.includes('TEAM CODE COMMIT SUMMARY ('));
+                            const table=heading.nextElementSibling.querySelector('table');
+                            const summaryTable=summary.nextElementSibling.querySelector('table');
+                            const style=getComputedStyle(table.querySelector('th'));
+                            const summaryStyle=getComputedStyle(summaryTable.querySelector('th'));
+                            return {
+                                visible:heading.checkVisibility() && table.checkVisibility(),
+                                outsideFolds:!table.closest('details'),
+                                afterSummary:!!(summaryTable.compareDocumentPosition(heading)&Node.DOCUMENT_POSITION_FOLLOWING),
+                                matchingStyle:heading.className===summary.className
+                                    && ['fontSize','fontWeight','backgroundColor','padding','borderWidth']
+                                        .every(property=>style[property]===summaryStyle[property]),
+                                headers:[...table.querySelectorAll('th')].map(cell=>cell.textContent),
+                                rows:[...table.querySelectorAll('tbody tr')].map(row=>[...row.cells].map(cell=>cell.textContent)),
+                                summaryMembers:[...summaryTable.querySelectorAll('tbody tr')].map(row=>row.cells[0].textContent)
+                            };
+                        })(),
+                        gitDetailHierarchy:[...document.querySelectorAll('.report-person-details:has(.report-git-member-summary)')].map(person=>{
+                            const content=person.querySelector(':scope > .report-person-content');
+                            const summary=content.querySelector(':scope > .report-git-member-summary');
+                            const notes=summary.querySelector(':scope > .report-git-summary-notes');
+                            const metric=summary.querySelector('.report-line:has(> .report-label)');
+                            const repositories=[...content.querySelectorAll(':scope > .report-git-repository')];
+                            return {summaries:content.querySelectorAll('.report-git-member-summary').length,
+                                summaryIndent:summary.getBoundingClientRect().left>person.querySelector(':scope > summary > h3').getBoundingClientRect().left,
+                                notesCount:summary.querySelectorAll('.report-git-summary-notes').length,
+                                notesSmaller:notes?.checkVisibility() && [...notes.children].every(line=>
+                                    Math.abs(parseFloat(getComputedStyle(line).fontSize)-parseFloat(getComputedStyle(metric).fontSize)*0.5)<0.1),
+                                metricsUnchanged:getComputedStyle(metric).fontSize===getComputedStyle(content).fontSize,
+                                summaryFirst:repositories.every(repository=>!!(summary.compareDocumentPosition(repository)&Node.DOCUMENT_POSITION_FOLLOWING)),
+                                repositoryIndent:repositories.every(repository=>repository.getBoundingClientRect().left>person.querySelector(':scope > summary').getBoundingClientRect().left),
+                                itemIndent:repositories.every(repository=>[...repository.querySelectorAll(':scope > .report-item-details')]
+                                    .every(item=>item.getBoundingClientRect().left>repository.getBoundingClientRect().left)),
+                                groupedItems:repositories.reduce((count,repository)=>count+repository.querySelectorAll(':scope > .report-item-details').length,0),
+                                items:content.querySelectorAll('.report-item-details').length};
+                        }),
                         personSectionCount:document.querySelectorAll('.report-person-details').length,
                         itemSectionCount:document.querySelectorAll('.report-item-details').length,
                         workItemEntries:[...document.querySelectorAll('h4.report-record-heading')]
@@ -784,6 +936,34 @@ try {
             assert.equal(detailView.brokenLinks, 0, "Offline report links must resolve to real detail headings or evidence rows");
             assert.equal(detailView.duplicateIds, 0, "Each anchor ID must appear only once");
             if (fixture === "gitCommits" || roleIconFixture || fixture === "skipped-export") {
+                const timing = detailView.gitTimingSummary;
+                assert(timing?.visible && timing.outsideFolds && timing.afterSummary && timing.matchingStyle,
+                    "Member timing statistics must follow the overall summary outside member folds, with the same table styling");
+                assert.deepEqual(timing.headers, ["\u{1F464} Team Member","\u{1F500} PRs Timed","Total duration","Max duration",
+                    "Min duration","Average duration","Median duration"]);
+                if (fixture === "skipped-export") {
+                    assert.equal(timing.rows.length, detailView.roster);
+                    assert(timing.rows.every(row=>row.slice(1).every(cell=>cell==="Unavailable")),
+                        "Unavailable sources must not become zero durations or completed-PR counts");
+                } else {
+                    assert.deepEqual(timing.rows.map(row=>row[0]), timing.summaryMembers,
+                        "Timing statistics must preserve the overall summary's member identity, attribution and ordering");
+                    assert(timing.rows.every(row=>row.slice(1).every(cell=>cell==="Unavailable")),
+                        "Older snapshots without captured PR timing must explicitly mark every timing field unavailable");
+                }
+                assert.deepEqual(detailView.gitFileTotals, fixture === "skipped-export" ? []
+                    : [["Files added:","0"],["Files deleted:","0"],["Files edited:",roleIconFixture ? "36" : "24"]],
+                    "Distinct Git totals must include file changes across all members without inventing unavailable-source totals");
+                assert.equal(detailView.gitDetailHierarchy.length, detailView.personSectionCount);
+                for (const person of detailView.gitDetailHierarchy) {
+                    assert.equal(person.summaries, 1, "Each person must have one contribution and elapsed-time summary");
+                    assert(person.summaryIndent, "Each member summary must be indented from the person's name/count heading");
+                    assert.equal(person.notesCount, 1, "Calculation and availability notes must share one dedicated block");
+                    assert(person.notesSmaller && person.metricsUnchanged, "Only explanatory notes must use 50% of the normal text size");
+                    assert(person.summaryFirst && person.repositoryIndent && person.itemIndent,
+                        "Member summaries must precede indented repositories and further-indented PR/commit entries");
+                    assert.equal(person.groupedItems, person.items, "All PR/commit folds must remain in their own repository group");
+                }
                 assert(!detailView.text.includes("Completed PR evidence") && !detailView.text.includes("Source-qualified PR"),
                     "Teams Git detailed downloads must omit the repeated completed-PR evidence section and table");
                 assert(detailView.contextIsLast,
@@ -794,7 +974,7 @@ try {
                 assert(indices.every(value=>value>=0),
                     "Captured roster links must still reach real person sections after sorting");
                 const counts = detailView.personHeadings.map(heading=>
-                    Number(heading.match(/: ([\d,]+) commits?$/)[1].replaceAll(",", "")));
+                    Number(heading.match(/: ([\d,]+) commits? \((?:\+[\d,]+\/-[\d,]+\/[\d,]+ files|files unavailable)\)$/)[1].replaceAll(",", "")));
                 assert.deepEqual(counts, [...counts].sort((left,right)=>right-left),
                     "Teams Git person sections must be ordered by descending collected commit count");
                 assert(!detailView.text.includes("No collected detail section is attributed to this roster member"),
@@ -821,17 +1001,21 @@ try {
                 for (const field of detailView.commitRoleFields)
                     assert.equal(field.icon, onlineRoleIcons[field.label], "Each exported commit role must use its on-screen icon");
                 assert.deepEqual(detailView.personHeadings, [
-                    '\u{1F464} Example Contributor: 2 commits',
+                    '\u{1F464} Example Contributor: 2 commits (+0/-0/24 files)',
                     ...(roleIconFixture
-                        ? ['\u{1F464} Author: Example Contributor / \u270D\uFE0F Committer: Zoe Lead: 1 commit',
-                            '\u{1F464} Example Manager: 0 commit']
-                        : ['\u{1F464} Example Manager: 0 commit', '\u{1F464} Zoe Lead: 0 commit']),
-                    '\u{1F464} Aaron Peer: 0 commit'
+                        ? ['\u{1F464} Author: Example Contributor / \u270D\uFE0F Committer: Zoe Lead: 1 commit (+0/-0/12 files)',
+                            '\u{1F464} Example Manager: 0 commit (+0/-0/0 files)']
+                        : ['\u{1F464} Example Manager: 0 commit (+0/-0/0 files)', '\u{1F464} Zoe Lead: 0 commit (+0/-0/0 files)']),
+                    '\u{1F464} Aaron Peer: 0 commit (+0/-0/0 files)'
                 ], "Person sections must use descending commit counts, stable zero-count ties and consistent name/count headers");
-                assert.deepEqual(detailView.zeroGitPeople,
+                assert.deepEqual(detailView.zeroGitPeople.map(({content,...person})=>person),
                     (roleIconFixture ? ["Example Manager","Aaron Peer"] : ["Example Manager","Zoe Lead","Aaron Peer"]).map(name=>({
-                        heading:`\u{1F464} ${name}: 0 commit`,content:"",linked:true,beforeSummary:true
+                        heading:`\u{1F464} ${name}: 0 commit (+0/-0/0 files)`,linked:true,beforeSummary:true
                     })), "Zero-commit members need compact, normal person headings with working hierarchy links, without duplicated pair participants");
+                for (const person of detailView.zeroGitPeople)
+                    for (const value of ["Summary for", "Total Commits: 0", "Total Lines Added: +0", "Total Lines Deleted: -0",
+                        "Total Files Changed: 0", "Commit PR elapsed time"])
+                        assert(person.content.includes(value), "A zero-commit member must retain their summary: " + value);
                 assert.equal(detailView.personSectionCount, 4,
                     "Each real contribution group and otherwise unrepresented roster member must have exactly one person section");
                 if (fixture === "gitCommits") {
@@ -844,8 +1028,8 @@ try {
             }
             if (roleIconFixture) {
                 const pair = '\u{1F464} Author: Example Contributor / \u270D\uFE0F Committer: Zoe Lead';
-                assert.equal(detailView.cells.filter(cell => cell === pair).length, 2,
-                    "Both detailed summary tables must distinguish the author/committer pair");
+                assert.equal(detailView.cells.filter(cell => cell === pair).length, 3,
+                    "Contribution and timing summary tables must distinguish the author/committer pair");
                 assert(detailView.personHeadings.some(heading => heading.includes(pair)),
                     "The shared contribution heading must preserve both role icons");
                 assert.equal(detailView.commitHeadings[2], '\u{1F504} PR #73: Shared change <safe> & [title]',
@@ -1130,13 +1314,18 @@ try {
             if (fixture === "skipped-export") {
                 assert.deepEqual(itemFolding.result.value, {count:0}, "Unavailable sources must not fabricate item folds");
                 const names = ["Example Manager","Zoe Lead","Example Contributor","Aaron Peer"];
-                assert.deepEqual(detailView.personHeadings, names.map(name=>`\u{1F464} ${name}: 0 commit`),
+                assert.deepEqual(detailView.personHeadings, names.map(name=>`\u{1F464} ${name}: 0 commit (files unavailable)`),
                     "Members without collected commits must use the same zero-count header in the main hierarchy-ordered list");
-                assert.deepEqual(detailView.zeroGitPeople, names.map(name=>({
-                    heading:`\u{1F464} ${name}: 0 commit`,
-                    content:"No commits were collected for this person. Data is incomplete because one or more selected sources were skipped; this is not evidence of zero activity.",
+                assert.deepEqual(detailView.zeroGitPeople.map(({content,...person})=>person), names.map(name=>({
+                    heading:`\u{1F464} ${name}: 0 commit (files unavailable)`,
                     linked:true,beforeSummary:true
                 })), "Zero collected-commit counts must retain source-availability disclosures and correct roster destinations");
+                for (const person of detailView.zeroGitPeople) {
+                    assert(person.content.startsWith("No commits were collected for this person. Data is incomplete because one or more selected sources were skipped; this is not evidence of zero activity."));
+                    for (const label of ["Total Commits", "Total Lines Added", "Total Lines Deleted", "Total Files Changed",
+                        "Total duration", "Max duration", "Min duration", "Average duration", "Median duration"])
+                        assert(person.content.includes(label + ": Unavailable"), "Unavailable member summaries must not invent zeros: " + label);
+                }
                 assert(detailView.collectedCountsWarningVisible,
                     "The collected-count qualification must remain visible outside collapsed person and context sections");
             } else if (incidentFixture) {
@@ -1209,6 +1398,20 @@ try {
                 returnByValue: true
             }, detailSession);
             assert.equal(printedDetails.result.value, true, "Printing must include all records and evidence even when both person and item levels are folded");
+            if (fixture === "gitCommits" || roleIconFixture) {
+                const printedGit = await cdp("Runtime.evaluate", {
+                    expression: "([...document.querySelectorAll('.report-git-member-summary')].every(summary=>summary.checkVisibility()"
+                        + " && summary.getBoundingClientRect().left>summary.closest('.report-person-details').getBoundingClientRect().left"
+                        + " && parseFloat(getComputedStyle(summary.querySelector('.report-git-summary-notes')).fontSize)"
+                        + " < parseFloat(getComputedStyle(summary.querySelector('.report-line:has(> .report-label)')).fontSize))"
+                        + " && [...document.querySelectorAll('.report-git-repository')].every(repository=>"
+                        + "repository.getBoundingClientRect().left>repository.closest('.report-person-details').getBoundingClientRect().left"
+                        + " && [...repository.querySelectorAll(':scope > .report-item-details')].every(item=>"
+                        + "item.getBoundingClientRect().left>repository.getBoundingClientRect().left)))",
+                    returnByValue:true
+                }, detailSession);
+                assert.equal(printedGit.result.value, true, "Printed Git reports must retain member summaries and both indentation levels");
+            }
             await cdp("Emulation.setEmulatedMedia", { media: "" }, detailSession);
             const restoredFolds = await cdp("Runtime.evaluate", {
                 expression: "[...document.querySelectorAll('details')].every(section => !section.open && !section.querySelector(':scope > div').checkVisibility())",

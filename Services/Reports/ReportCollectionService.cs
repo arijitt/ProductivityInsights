@@ -1,10 +1,12 @@
 using ProductivityInsights.Models.Reports;
+using ProductivityInsights.Services.GitTiming;
 
 namespace ProductivityInsights.Services.Reports;
 
 public sealed class ReportCollectionService(
     Func<IReportCollector> ado, Func<IReportCollector> incidents,
-    Func<IReportCollector>? workItems = null) : IReportCollector
+    Func<IReportCollector>? workItems = null,
+    Func<IGitCommitTimingCollector>? gitTiming = null) : IReportCollector
 {
     public Task<ReportSnapshot> CollectAsync(
         ReportRequest request, IProgress<string>? progress, CancellationToken cancellationToken)
@@ -26,9 +28,17 @@ public sealed class ReportCollectionService(
         return request.Analysis switch
         {
             "workItems" => (workItems ?? ado)().CollectAsync(request, progress, cancellationToken),
-            "gitCommits" => ado().CollectAsync(request, progress, cancellationToken),
+            "gitCommits" => CollectGitAsync(request, progress, cancellationToken),
             "incidentManagement" => incidents().CollectAsync(request, progress, cancellationToken),
             _ => throw new InvalidOperationException("Unsupported report analysis.")
         };
+    }
+
+    private async Task<ReportSnapshot> CollectGitAsync(ReportRequest request, IProgress<string>? progress, CancellationToken token)
+    {
+        var snapshot = await ado().CollectAsync(request, progress, token);
+        if (gitTiming is null || snapshot.Commits.IsEmpty) return snapshot;
+        progress?.Report("Collecting commit PR opening and merge times...");
+        return await GitReportTiming.CollectAsync(snapshot, gitTiming(), token);
     }
 }

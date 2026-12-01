@@ -38,11 +38,11 @@ public static class GitRoleIconTests
             var detailed = HtmlDetailedReportWriter.Write(document);
             var summaryPairs = Cells(summary).Where(IsPair).ToArray();
             var detailedPairs = Cells(detailed).Where(IsPair).ToArray();
-            Require(summaryPairs.Length == 2 && detailedPairs.Length == 2
+            Require(summaryPairs.Length == 2 && detailedPairs.Length == 3
                 && detailedPairs.All(pair => pair.StartsWith(AuthorIcon + " Author:", StringComparison.Ordinal)
                     && pair.Contains(" / " + CommitterIcon + " Committer:", StringComparison.Ordinal))
                 && detailedPairs.Select(pair => pair.Replace(AuthorIcon + " Author: ", AuthorIcon + " ", StringComparison.Ordinal)
-                    .Replace(CommitterIcon + " Committer: ", CommitterIcon + " ", StringComparison.Ordinal)).SequenceEqual(summaryPairs),
+                    .Replace(CommitterIcon + " Committer: ", CommitterIcon + " ", StringComparison.Ordinal)).Distinct().SequenceEqual(summaryPairs.Distinct()),
                 "Only summary HTML must omit generated role words; both files must preserve identical icons and qualified names.");
             foreach (var pair in summaryPairs)
             {
@@ -55,10 +55,10 @@ public static class GitRoleIconTests
             var headings = Regex.Matches(detailed, @"<h3\b[^>]*class=""report-person-heading""[^>]*>(.*?)</h3>", RegexOptions.Singleline)
                 .Select(match => Text(match.Groups[1].Value)).ToArray();
             Require(headings.Length == 4 && headings[0].StartsWith(AuthorIcon + " " + author.Name, StringComparison.Ordinal)
-                && headings[0].EndsWith(": 1 commit", StringComparison.Ordinal)
-                && headings[1] == detailedPairs[0] + ": 1 commit"
-                && headings[2] == AuthorIcon + " Example Manager: 0 commit"
-                && headings[3] == AuthorIcon + " PR Only: 0 commit",
+                && headings[0].EndsWith(": 1 commit (+0/-0/12 files)", StringComparison.Ordinal)
+                && headings[1] == detailedPairs[0] + ": 1 commit (+0/-0/12 files)"
+                && headings[2] == AuthorIcon + " Example Manager: 0 commit (+0/-0/0 files)"
+                && headings[3] == AuthorIcon + " PR Only: 0 commit (+0/-0/0 files)",
                 "Person headings must use descending commit counts, preserving the direct/shared group order for ties and placing zero-commit members last.");
             foreach (var (label, icon) in new[] { ("Author:", AuthorIcon), ("Committer:", CommitterIcon) })
             {
@@ -111,10 +111,10 @@ public static class GitRoleIconTests
             ],
             PullRequests = []
         };
-        foreach (var html in new[] { HtmlSummaryReportWriter.Write(snapshot, "report_Detailed.html"), HtmlDetailedReportWriter.Write(snapshot) })
+        foreach (var (html, expectedTables) in new[] { (HtmlSummaryReportWriter.Write(snapshot, "report_Detailed.html"), 2), (HtmlDetailedReportWriter.Write(snapshot), 3) })
         {
             var pairs = Cells(html).Where(IsPair).ToArray();
-            Require(pairs.Length == 2 && pairs.All(pair => pair.Contains(author.Email!, StringComparison.Ordinal)
+            Require(pairs.Length == expectedTables && pairs.All(pair => pair.Contains(author.Email!, StringComparison.Ordinal)
                 && pair.Contains(committer.Email!, StringComparison.Ordinal) && !pair.Contains(misleading.Email!, StringComparison.Ordinal)),
                 "Colliding labels must retain qualification, and a member name resembling a role pair must not acquire role icons.");
         }

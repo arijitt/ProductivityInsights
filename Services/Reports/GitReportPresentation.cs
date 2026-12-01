@@ -98,11 +98,13 @@ internal sealed class GitReportPresentation
             .ThenBy(Contributor, StringComparer.Ordinal);
     }
 
-    public string PersonHeading(ReportSummaryRow row)
+    public string PersonHeading(ReportSummaryRow row, bool unavailable)
     {
         var name = ContributorForHtml(row);
         if (!contributorRoles.ContainsKey(row.ContributorKey)) name = AuthorIcon + " " + name;
-        return $"{name}: {ReportFormatting.Number(row.Commits)} {(row.Commits == 0 || row.Commits == 1 ? "commit" : "commits")}";
+        var files = unavailable ? "files unavailable"
+            : $"+{ReportFormatting.Number(row.FilesAdded)}/-{ReportFormatting.Number(row.FilesDeleted)}/{ReportFormatting.Number(row.FilesModified)} files";
+        return $"{name}: {ReportFormatting.Number(row.Commits)} {(row.Commits == 0 || row.Commits == 1 ? "commit" : "commits")} ({files})";
     }
 
     public (int Id, ReadOnlyMemory<char> Title)? PullRequestForHeading(GitReportRecord commit)

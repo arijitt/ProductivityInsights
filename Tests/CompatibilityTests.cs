@@ -42,10 +42,42 @@ public static class CompatibilityTests
     private static string NormalizePage(string value)
     {
         value = value.Replace("\r\n", "\n");
+        value = value.Replace("                    @if (selectedOption == \"gitCommits\" && selectedView != \"trends\" && displayedExportRun is { Completed: true, CommitTiming: { } timing })\n"
+            + "                    {\n"
+            + "                        <GitCommitTimingLoader @ref=\"gitTimingLoader\" State=\"@timing\" Changed=\"OnGitCommitTimingChanged\" />\n"
+            + "                    }\n", "");
+        value = value.Replace("                                        @if (CanRetryGitCommitTiming)\n"
+            + "                                        {\n"
+            + "                                            <button class=\"btn btn-primary mt-2\" disabled=\"@(gitTimingLoader is null || gitTimingLoader.IsLoading)\" @onclick=\"RetryGitCommitTimingAsync\">Retry PR timing</button>\n"
+            + "                                        }\n", "");
+        value = value.Replace("        var gitDetailRun = displayedExportRun;\n        var gitDetailVersion = analysisOperationVersion;\n", "")
+            .Replace("        RememberGitCommitDetails(gitDetailRun, gitDetailVersion, contributorName, gitCommitCollection);\n"
+                + "        return BuildCodeContributionDetails(contributorName, gitCommitCollection, gitDetailRun?.CommitTiming);\n"
+                + "    }\n\n"
+                + "    private string BuildCodeContributionDetails(string contributorName, GitCommitCollection gitCommitCollection, GitCommitTimingState? timing)\n"
+                + "    {\n", "")
+            .Replace("            AppendInlineGitCommitTiming(details, gitCommit, timing);\n\n", "")
+            .Replace("        AppendMemberGitCommitTimingTable(details, contributorName, chronologicalCommits, timing);\n", "")
+            .Replace("               .Append($\"<div><strong>Total Files Changed:</strong> {totalFilesChanged}</div>\");\n"
+                + "        AppendMemberGitTimingStatistics(details, chronologicalCommits, timing);\n"
+                + "        details.Append(\"</div>\");",
+                "               .Append($\"<div><strong>Total Files Changed:</strong> {totalFilesChanged}</div>\")\n"
+                + "               .Append(\"</div>\");")
+            .Replace("        var chronologicalCommits = gitCommitCollection.Value\n"
+                + "            .OrderBy(commit => commit.CommitterDate == default ? DateTime.MaxValue : commit.CommitterDate)\n"
+                + "            .ThenBy(commit => commit.Organization, StringComparer.Ordinal)\n"
+                + "            .ThenBy(commit => commit.ProjectName, StringComparer.Ordinal)\n"
+                + "            .ThenBy(commit => commit.RepositoryId, StringComparer.Ordinal)\n"
+                + "            .ThenBy(commit => commit.CommitId, StringComparer.Ordinal).ToArray();\n", "")
+            .Replace("foreach (var gitCommit in chronologicalCommits)", "foreach (var gitCommit in gitCommitCollection.Value)")
+            .Replace("if (gitCommit != chronologicalCommits[^1])", "if (gitCommit != gitCommitCollection.Value.Last())")
+            .Replace("details.Append(\"</div>\")\n                   .Append($\"<div class='commit-info'>✍️ <strong>Committer:</strong> {committerName}\");",
+                "details.Append($\"<div class='commit-info'>✍️ <strong>Committer:</strong> {committerName}\");");
         value = NormalizeFeatureRegistryHooks(value);
         value = NormalizeTeamsSelectionDefaults(value);
         value = NormalizeWorkItemSourceSelections(value);
         value = NormalizeHiloGitSelection(value);
+        value = value.Replace("\"AIAgents\", \"SynapseES-Ev2\"", "\"AIAgents\"");
         value = value.Replace("class=\"btn btn-primary text-nowrap\"\n                                            @onclick=\"@(() => LoadOrgTreeForManagerAsync(user))\"",
             "class=\"btn btn-primary btn-sm\"\n                                            @onclick=\"@(() => LoadOrgTreeForManagerAsync(user))\"")
             .Replace("<button class=\"btn btn-primary text-nowrap\" @onclick=\"LoadOrgTreeAsync\"",

@@ -97,6 +97,28 @@ public static class HtmlSummaryReportWriter
         }
         if (referenceStyle)
         {
+            if (snapshot.CommitTimings is { } timings)
+            {
+                output.Append("<details class=\"commit-pr-timing\"><summary>Commit PR timing</summary>\n<p class=\"meta\">");
+                output.Html(ProductivityInsights.Services.GitTiming.GitTimingFormatting.Explanation);
+                output.Append("</p>\n");
+                TableHeader(["Source", "Commit", "PR", "Opened (UTC)", "Merged (UTC)", "Elapsed PR time"]);
+                foreach (var timing in timings)
+                {
+                    if (timing.PullRequests.IsEmpty)
+                    {
+                        var missing = timing.UnavailableReason is null ? "N/A" : "Unavailable";
+                        TableRow([timing.Source.Label, timing.CommitId,
+                            ProductivityInsights.Services.GitTiming.GitTimingFormatting.NoMatch(timing), missing, missing, missing]);
+                    }
+                    foreach (var pr in timing.PullRequests)
+                        TableRow([timing.Source.Label, timing.CommitId, $"PR #{pr.Id} ({pr.Status})",
+                            ProductivityInsights.Services.GitTiming.GitTimingFormatting.Date(pr.OpenedAt),
+                            ProductivityInsights.Services.GitTiming.GitTimingFormatting.Date(pr.MergedAt),
+                            ProductivityInsights.Services.GitTiming.GitTimingFormatting.Elapsed(pr)]);
+                }
+                output.Append("</tbody></table></details>\n");
+            }
             output.Append("<details class=\"report-context\"><summary>Captured inputs, sources and coverage</summary>\n");
             Context();
             output.Append("</details>\n");

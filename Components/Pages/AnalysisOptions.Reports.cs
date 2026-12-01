@@ -23,6 +23,8 @@ public partial class AnalysisOptions
         public int Version { get; } = version;
         public bool Completed { get; set; }
         public ReportSnapshot? Snapshot { get; set; }
+        public GitCommitTimingState? CommitTiming { get; set; }
+        public Dictionary<string, Models.GitCommitCollection> CommitDetails { get; } = new(StringComparer.Ordinal);
     }
 
     private readonly Dictionary<string, ExportRun> cachedExportRuns = new();
@@ -242,6 +244,8 @@ public partial class AnalysisOptions
             return;
 
         run.Completed = succeeded;
+        if (succeeded && run.Request.Analysis == "gitCommits")
+            run.CommitTiming ??= CaptureGitCommitTiming(run);
         if (!succeeded)
             reportExportError = "Export requires a completed analysis. Resolve the analysis error and run it again.";
     }
@@ -361,7 +365,8 @@ public partial class AnalysisOptions
             if (!IsCurrentExport(run, operation))
                 return;
 
-            run.Snapshot = snapshot.SkippedSources.IsEmpty ? snapshot : null;
+            run.Snapshot = snapshot.SkippedSources.IsEmpty
+                && !(snapshot.CommitTimings?.Any(timing => timing.UnavailableReason is not null) ?? false) ? snapshot : null;
             reportExportProgress = "Saving report ZIP to the selected file...";
             StateHasChanged();
             using var streamReference = new DotNetStreamReference(content, leaveOpen: true);

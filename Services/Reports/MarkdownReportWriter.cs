@@ -46,6 +46,7 @@ public static class MarkdownReportWriter
                 GitDetails(presentation);
                 GitSummary(document.SourceHeading, presentation.SourceRows, true, presentation);
                 GitSummary(document.OverallHeading, presentation.OverallRows, false, presentation);
+                if (navigation is not null && Request.IsTeams) GitTimingSummary(presentation);
                 if (navigation is null || !Request.IsTeams) Context();
                 GitEvidence();
             }
@@ -398,6 +399,8 @@ public static class MarkdownReportWriter
             if (document.Snapshot.AllSourcesSkipped)
                 Line("No selected source could be collected. Activity is unavailable, not zero.");
             var groups = document.Commits.ToLookup(commit => commit.ContributorKey, StringComparer.Ordinal);
+            var timings = document.Snapshot.CommitTimings?.ToLookup(
+                timing => (timing.Source.Key, timing.CommitId.ToUpperInvariant()));
             var teamsHtml = navigation is not null && Request.IsTeams;
             if (teamsHtml && !document.Snapshot.SkippedSources.IsEmpty)
                 Paragraph("Person headings count collected commits only. Activity from skipped sources is unavailable, not zero.");
@@ -415,16 +418,23 @@ public static class MarkdownReportWriter
                     groups[member.ContributorKey].SelectMany(commit => new[] { commit.Entity.Record.Author, commit.Entity.Record.Committer }));
                 var contributor = navigation is null ? presentation.Contributor(member) : presentation.ContributorForHtml(member);
                 var unavailable = teamsHtml && member.Commits == 0 && !document.Snapshot.SkippedSources.IsEmpty;
-                BoxHeading(teamsHtml ? presentation.PersonHeading(member)
+                BoxHeading(teamsHtml ? presentation.PersonHeading(member, unavailable)
                     : $"{GitReportPresentation.AuthorIcon} {role}: {contributor} - {member.Commits} commits (+{member.Added}/-{member.Deleted} lines)");
                 if (unavailable)
                     Paragraph("No commits were collected for this person. Data is incomplete because one or more selected sources were skipped; this is not evidence of zero activity.");
+                if (teamsHtml)
+                {
+                    var summaryStart = output.Length;
+                    GitMemberSummary(member, contributor, groups[member.ContributorKey], timings, unavailable);
+                    navigation!.GitMemberSummarySection(summaryStart, output.Length);
+                }
                 foreach (var repository in groups[member.ContributorKey].GroupBy(
                     commit => (commit.Entity.Record.Organization, commit.Entity.Record.RepositoryId)))
                 {
+                    var repositoryStart = output.Length;
                     var memberships = repository.SelectMany(commit => commit.Entity.SourceKeys)
                         .Distinct(StringComparer.Ordinal).ToImmutableArray();
-                    Line($"  \U0001F4E6 {presentation.CommitRepositories(memberships)}: {repository.Count()} commits");
+                    Line($"{(teamsHtml ? "" : "  ")}\U0001F4E6 {presentation.CommitRepositories(memberships)}: {repository.Count()} commits");
                     foreach (var commit in repository.OrderBy(commit => commit.Entity.Record.CommitterDate)
                         .ThenBy(commit => commit.Entity.Record.Id, StringComparer.Ordinal))
                     {
@@ -458,14 +468,70 @@ public static class MarkdownReportWriter
                         }
                         GitDetailField("\U0001F5D3\uFE0F", "Author date", ReportFormatting.Date(record.AuthorDate));
                         GitDetailField("\U0001F4C5", "Committer date", ReportFormatting.Date(record.CommitterDate));
+                        if (timings is not null)
+                        {
+                            Line("PR timing: " + ProductivityInsights.Services.GitTiming.GitTimingFormatting.Explanation);
+                            foreach (var sourceKey in commit.Entity.SourceKeys)
+                                foreach (var timing in timings[(sourceKey, record.Id.ToUpperInvariant())])
+                                {
+                                    Line("PR timing source: " + timing.Source.Label);
+                                    if (timing.PullRequests.IsEmpty)
+                                    {
+                                        Line(ProductivityInsights.Services.GitTiming.GitTimingFormatting.NoMatch(timing));
+                                        var missing = timing.UnavailableReason is null ? "N/A" : "Unavailable";
+                                        GitDetailField("\U0001F4C5", "Opened (UTC)", missing);
+                                        GitDetailField("\U0001F4C5", "Merged (UTC)", missing);
+                                        GitDetailField("\u23F1", "Elapsed PR time", missing);
+                                    }
+                                    foreach (var associatedPr in timing.PullRequests)
+                                    {
+                                        Link(associatedPr.Url, $"PR #{associatedPr.Id} ({associatedPr.Status})");
+                                        GitDetailField("\U0001F4C5", "Opened (UTC)",
+                                            ProductivityInsights.Services.GitTiming.GitTimingFormatting.Date(associatedPr.OpenedAt));
+                                        GitDetailField("\U0001F4C5", "Merged (UTC)",
+                                            ProductivityInsights.Services.GitTiming.GitTimingFormatting.Date(associatedPr.MergedAt));
+                                        GitDetailField("\u23F1", "Elapsed PR time",
+                                            ProductivityInsights.Services.GitTiming.GitTimingFormatting.Elapsed(associatedPr));
+                                    }
+                                }
+                        }
                         Link(record.Url, "\U0001F310 URL", linkRecordedUrl: navigation is not null && Request.IsTeams);
                         Rule();
                         if (navigation is not null && Request.IsTeams) output.Append("\n");
                         navigation?.ItemSection(itemStart, output.Length, pr?.Title);
                     }
+                    if (teamsHtml) navigation!.GitRepositorySection(repositoryStart, output.Length);
                 }
                 navigation?.PersonSection(sectionStart, output.Length);
             }
+        }
+
+        private void GitMemberSummary(ReportSummaryRow member, string contributor, IEnumerable<GitCommitDocument> commits,
+            ILookup<(string, string), ProductivityInsights.Models.GitTiming.GitCommitTiming>? timings, bool unavailable)
+        {
+            Line("\U0001F4CA Summary for " + contributor);
+            Line("Total Commits: " + (unavailable ? "Unavailable" : ReportFormatting.Number(member.Commits)));
+            Line("Total Lines Added: " + (unavailable ? "Unavailable" : "+" + ReportFormatting.Number(member.Added)));
+            Line("Total Lines Deleted: " + (unavailable ? "Unavailable" : "-" + ReportFormatting.Number(member.Deleted)));
+            Line("Total Files Changed: " + (unavailable ? "Unavailable" : ReportFormatting.Number(member.FilesChanged)));
+            Line("\u23F1\uFE0F Commit PR elapsed time");
+            var (stats, missing) = GitReportTiming.Summarize(commits, timings, !document.Snapshot.SkippedSources.IsEmpty, token);
+            var durations = GitReportTiming.DurationCells(stats, missing);
+            Line("Total duration: " + durations[0]);
+            Line("Max duration: " + durations[1]);
+            Line("Min duration: " + durations[2]);
+            Line("Average duration: " + durations[3]);
+            Line("Median duration: " + durations[4]);
+            output.Append("\n");
+            navigation!.GitSummaryNotes(output.Length);
+            Line(stats.Count == 0 && missing ? "No completed PR durations are available."
+                : $"Based on {ReportFormatting.Number(stats.Count)} distinct completed PRs with recorded durations.");
+            Line("Total duration is the sum of elapsed times (average duration multiplied by PR count), calculated before rounding. Each source-qualified PR is counted once per member, even across multiple commits. Unmerged PRs are excluded.");
+            if (missing)
+                Line("Some PR timing or source data is unavailable or inconsistent. Statistics cover known completed PR durations only; missing durations are not treated as zero.");
+            if (!document.Snapshot.SkippedSources.IsEmpty && !unavailable)
+                Line("Contribution counts cover collected commits only. Activity from skipped sources is unavailable, not zero.");
+            output.Append("\n");
         }
 
         private void GitDetailField(string icon, string label, string value) =>
@@ -647,6 +713,30 @@ public static class MarkdownReportWriter
                 : "No contributors in the completed snapshot.");
         }
 
+        private void GitTimingSummary(GitReportPresentation presentation)
+        {
+            BoxHeading($"\u23F1\uFE0F TEAM CODE COMMIT TIME STATISTICS ({ReportFormatting.CalendarDate(Request.Start)} to {ReportFormatting.CalendarDate(Request.End)}):");
+            Header("\U0001F464 Team Member", "\U0001F500 PRs Timed", "Total duration", "Max duration", "Min duration",
+                "Average duration", "Median duration");
+            var groups = document.Commits.ToLookup(commit => commit.ContributorKey, StringComparer.Ordinal);
+            var timings = document.Snapshot.CommitTimings?.ToLookup(timing => (timing.Source.Key, timing.CommitId.ToUpperInvariant()));
+            var incompleteSources = !document.Snapshot.SkippedSources.IsEmpty;
+            var missing = false;
+            var members = document.Snapshot.AllSourcesSkipped ? presentation.TeamsDetailRows() : presentation.OverallRows;
+            foreach (var member in members)
+            {
+                token.ThrowIfCancellationRequested();
+                var (stats, unavailable) = GitReportTiming.Summarize(groups[member.ContributorKey], timings, incompleteSources, token);
+                missing |= unavailable;
+                var count = stats.Count == 0 && unavailable ? "Unavailable" : ReportFormatting.Number(stats.Count);
+                Row([presentation.ContributorForHtml(member), count, .. GitReportTiming.DurationCells(stats, unavailable)]);
+            }
+            output.Append("\n");
+            Paragraph("PRs Timed counts distinct completed PRs associated with each member's collected commits, not PRs Merged completion credits. Elapsed PR time is wall-clock time from opening to merge, not active engineering time. Each source-qualified PR is counted once per member; unmerged PRs are excluded. Total duration sums unrounded elapsed times. N/A means no recorded completed PR durations, not zero hours.");
+            if (missing || incompleteSources)
+                Paragraph("Some PR timing or source data is unavailable or inconsistent. Partial statistics cover known completed PR durations only; missing durations and skipped-source activity are not treated as zero.");
+        }
+
         private void Line(string text, string? href = null)
         {
             LinkedText(text, href);
@@ -677,6 +767,12 @@ public static class MarkdownReportWriter
             Field("Lines added", ReportFormatting.Number(document.Commits.Sum(commit => commit.Added)));
             Field("Lines deleted", ReportFormatting.Number(document.Commits.Sum(commit => commit.Deleted)));
             Field("Files changed", ReportFormatting.Number(document.Commits.Sum(commit => (long)commit.Entity.Record.Files.Length)));
+            if (navigation is not null && Request.IsTeams)
+            {
+                Field("Files added", ReportFormatting.Number(document.Commits.Sum(commit => commit.FilesAdded)));
+                Field("Files deleted", ReportFormatting.Number(document.Commits.Sum(commit => commit.FilesDeleted)));
+                Field("Files edited", ReportFormatting.Number(document.Commits.Sum(commit => commit.FilesModified)));
+            }
             output.Append("\n");
             Heading(2, $"Git commit trends - {Request.TrendPeriod}");
             Paragraph("All available periods and detailed commits are included. Commits are not authoritative PR completions.");
