@@ -21,6 +21,7 @@ public static class TeamsSelectionTests
         VerifyWorkItemSourceSelections();
         VerifyGitSelection("HDInsight", "HDInsight-Hilo", "master");
         VerifyGitSelection("A365", "SynapseES-Ev2", "main");
+        VerifyGitSelection("A365", "OneInfra-Envy", "main");
         var component = new AnalysisOptions();
         VerifyAll(component);
         Require((string)Get(component, "selectedView")! == "details"

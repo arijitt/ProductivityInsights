@@ -77,7 +77,8 @@ public static class CompatibilityTests
         value = NormalizeTeamsSelectionDefaults(value);
         value = NormalizeWorkItemSourceSelections(value);
         value = NormalizeHiloGitSelection(value);
-        value = value.Replace("\"AIAgents\", \"SynapseES-Ev2\"", "\"AIAgents\"");
+        value = value.Replace("\"SynapseES-Ev2\", \"OneInfra-Envy\"", "\"SynapseES-Ev2\"")
+            .Replace("\"AIAgents\", \"SynapseES-Ev2\"", "\"AIAgents\"");
         value = value.Replace("class=\"btn btn-primary text-nowrap\"\n                                            @onclick=\"@(() => LoadOrgTreeForManagerAsync(user))\"",
             "class=\"btn btn-primary btn-sm\"\n                                            @onclick=\"@(() => LoadOrgTreeForManagerAsync(user))\"")
             .Replace("<button class=\"btn btn-primary text-nowrap\" @onclick=\"LoadOrgTreeAsync\"",

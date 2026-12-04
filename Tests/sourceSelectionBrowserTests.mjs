@@ -11,6 +11,7 @@ export async function runSourceSelectionBrowser({ url, evaluate, until, cdp, pag
         "Incident Resolutions": "AZURESYNAPSEJOBSERVICE\\JobPlatform"
     };
     const synapseEv2Source = "msdata : A365 : SynapseES-Ev2 : main";
+    const oneInfraEnvySource = "msdata : A365 : OneInfra-Envy : main";
     const click = async expression => {
         const point = await evaluate(`(() => {
             const node=${expression}; node.scrollIntoView({block:'center'});
@@ -115,7 +116,7 @@ export async function runSourceSelectionBrowser({ url, evaluate, until, cdp, pag
     await until(() => evaluate(`Object.getOwnPropertyNames(${runButton} ?? {}).some(key=>key.startsWith('_blazorEvents_'))`), "hydrated selectors");
     for (const view of ["Details", "Trends"]) {
         await tab(view);
-        for (const [analysis, total] of [["Work Items",17],["Git Commits",25],["Incident Resolutions",5]]) {
+        for (const [analysis, total] of [["Work Items",17],["Git Commits",26],["Incident Resolutions",5]]) {
             const incidents = analysis === "Incident Resolutions";
             await tab(analysis);
             assert.equal(await evaluate("document.querySelectorAll('#teamSelect,#areaPathSelect,#gitRepositorySelect,#targetBranchSelect,#owningTeamSelect').length"), 0);
@@ -123,7 +124,7 @@ export async function runSourceSelectionBrowser({ url, evaluate, until, cdp, pag
             await checkDropdownInteractionContrast(`${view} ${analysis}`);
             await checkDropdownOrder(`${view} ${analysis}`);
             assert.deepEqual(await selected(), [defaultSources[analysis]],
-                "Details/Trends must retain their original defaults and leave SynapseES-Ev2/main unchecked");
+                "Details/Trends must retain their original defaults and leave SynapseES-Ev2/main and OneInfra-Envy/main unchecked");
             assert.equal(await evaluate(`(${panel}).querySelectorAll('[role=option]').length`), total);
             await clickSource(defaultSources[analysis]);
             await until(async () => (await selected())?.length === 0, "clear individual default");
@@ -137,7 +138,7 @@ export async function runSourceSelectionBrowser({ url, evaluate, until, cdp, pag
             const first = analysis === "Work Items" ? (view === "Details"
                 ? "msdata : HDInsight : Security : HDInsight\\Security"
                 : "msdata : A365 : One Infra - Reliability : A365\\One Infra\\Reliability")
-                : analysis === "Git Commits" ? synapseEv2Source : defaultSources[analysis];
+                : analysis === "Git Commits" ? (view === "Details" ? oneInfraEnvySource : synapseEv2Source) : defaultSources[analysis];
             const second = incidents ? "HDINSIGHT\\ControlPlane" : analysis === "Work Items" ? (view === "Details"
                 ? "msdata : HDInsight : HDInsight Team : HDInsight\\HDI CP Platform"
                 : "msdata : HDInsight : HDI Product Management : HDInsight\\HDI Product Management")
@@ -164,8 +165,9 @@ export async function runSourceSelectionBrowser({ url, evaluate, until, cdp, pag
             if (analysis === "Git Commits") {
                 assert((await calls()).slice(before).includes("commits:msdata/HDInsight/HDInsight-Hilo/master"),
                     "HDInsight-Hilo collection must use master in Details and Trends");
-                assert((await calls()).slice(before).includes("commits:msdata/A365/SynapseES-Ev2/main"),
-                    "SynapseES-Ev2 collection must use main in Details and Trends");
+                assert((await calls()).slice(before).includes(view === "Details"
+                    ? "commits:msdata/A365/OneInfra-Envy/main" : "commits:msdata/A365/SynapseES-Ev2/main"),
+                    "OneInfra-Envy and SynapseES-Ev2 must retain their recorded main branch during collection");
             }
             if (analysis === "Work Items") {
                 const [project, area] = view === "Details"
@@ -216,12 +218,14 @@ export async function runSourceSelectionBrowser({ url, evaluate, until, cdp, pag
         "Restoring Incident Details must retain the executed owning teams");
     await tab("Work Items");
     await tab("Teams");
-    for (const [analysis, total] of [["Work Items",17],["Git Commits",25],["Incident Resolutions",5]]) {
+    for (const [analysis, total] of [["Work Items",17],["Git Commits",26],["Incident Resolutions",5]]) {
         await tab(analysis);
         await open();
         await checkDropdownInteractionContrast(`Teams ${analysis}`);
         await checkDropdownOrder(`Teams ${analysis}`);
         assert.equal((await selected()).length, total, "Non-Teams changes must not alter Teams Select All");
+        if (analysis === "Git Commits")
+            assert((await selected()).includes(oneInfraEnvySource), "Teams must select OneInfra-Envy/main by default");
         await close();
     }
     await tab("Work Items");

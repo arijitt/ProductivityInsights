@@ -319,7 +319,7 @@ try {
         await checkFetchButton(".selected-manager-chip button");
         await evaluate("[...document.querySelectorAll('.manager-selection button')].find(button=>button.textContent.includes('Clear')).click()");
         await until(() => evaluate("!document.querySelector('.selected-manager-chip')"), "cleared fixture manager");
-        const tabs = [["Work Items",17],["Git Commits",25],["Incident Resolutions",5]];
+        const tabs = [["Work Items",17],["Git Commits",26],["Incident Resolutions",5]];
         for (const [label, total] of tabs) {
             await open(label);
             assert.deepEqual(await selection(), {total,selected:total,all:"true"}, label + " must default to Select All");
