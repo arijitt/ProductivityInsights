@@ -20,6 +20,7 @@ internal sealed class DetailedReportNavigation
     private readonly List<(int Position, string Id)> targets = [];
     private readonly List<(int Start, int End)> personSections = [];
     private readonly List<(int Start, int End)> itemSections = [];
+    private readonly List<(int Start, int End)> featureRegistryContentSections = [];
     private readonly List<(int Start, int End)> gitRepositorySections = [];
     private readonly List<(int Start, int End)> gitMemberSummarySections = [];
     private readonly List<int> gitSummaryNotes = [];
@@ -73,6 +74,7 @@ internal sealed class DetailedReportNavigation
         }
     }
     internal void ContextSection(int start, int end) => contextSections.Add((start, end));
+    internal void FeatureRegistryContentSection(int start, int end) => featureRegistryContentSections.Add((start, end));
     internal void GitRepositorySection(int start, int end) => gitRepositorySections.Add((start, end));
     internal void GitMemberSummarySection(int start, int end) => gitMemberSummarySections.Add((start, end));
     internal void GitSummaryNotes(int position) => gitSummaryNotes.Add(position);
@@ -143,6 +145,7 @@ internal sealed class DetailedReportNavigation
         blocks.Sort((left, right) => left.Span.Start.CompareTo(right.Span.Start));
         ApplySections(body, personSections, DetailedReportPresentation.PersonSectionStartKey, DetailedReportPresentation.PersonSectionEndKey, 3);
         ApplySections(body, itemSections, DetailedReportPresentation.ItemSectionStartKey, DetailedReportPresentation.ItemSectionEndKey, 4, 5);
+        ApplySections(body, featureRegistryContentSections, DetailedReportPresentation.FeatureRegistryContentStartKey, DetailedReportPresentation.FeatureRegistryContentEndKey);
         ApplySections(body, gitRepositorySections, DetailedReportPresentation.GitRepositoryStartKey, DetailedReportPresentation.GitRepositoryEndKey);
         ApplySections(body, gitMemberSummarySections, DetailedReportPresentation.GitMemberSummaryStartKey, DetailedReportPresentation.GitMemberSummaryEndKey);
         var notesIndex = 0;
@@ -213,6 +216,8 @@ internal sealed class DetailedReportNavigation
                     && headingLevels.Contains(heading.Level)))
                 throw new InvalidOperationException("The detailed report could not locate a folding section heading.");
             body[index].SetData(startKey, true);
+            if (startKey == DetailedReportPresentation.FeatureRegistryContentStartKey)
+                body[index].SetData(DetailedReportPresentation.ItemFieldsKey, true);
             if (startKey == DetailedReportPresentation.ItemSectionStartKey
                 && itemHeadingTitles.TryGetValue(section.Start, out var title))
                 body[index].SetData(DetailedReportPresentation.ItemHeadingTitleKey, title);

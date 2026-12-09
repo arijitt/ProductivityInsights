@@ -763,6 +763,11 @@ select.form-select:hover {
     line-height: 1.6;
 }
 
+.feature-registry-linked-table :is(th, td) {
+    text-align: left;
+    vertical-align: top;
+}
+
 .commit-stats {
     margin: 0.75rem 0;
     font-weight: 500;

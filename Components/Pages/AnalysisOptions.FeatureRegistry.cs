@@ -19,7 +19,6 @@ public partial class AnalysisOptions
     private bool featureRegistryLoading;
     private Guid? featureRegistryScrollRunId;
     private CancellationTokenSource? featureRegistryCancellation;
-    private int featureRegistryTransitionVersion;
     private readonly Dictionary<string, FeatureRegistrySnapshot> featureRegistryCache = new();
     private IReadOnlyList<FeatureRegistryContributor> featureRegistryRows = [];
     private readonly HashSet<string> expandedFeatureRegistryRows = new(StringComparer.Ordinal);
@@ -39,7 +38,8 @@ public partial class AnalysisOptions
         var rows = records.GroupBy(pr => Key(identities[pr.Attribution], pr))
             .Select(group => new FeatureRegistryContributor(group.Key, identities[group.First().Attribution].DisplayName,
                 group.Where(pr => pr.Status == "active").ToArray(), group.Where(pr => pr.Status == "completed").ToArray()))
-            .OrderBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ThenBy(row => row.Key, StringComparer.Ordinal).ToList();
+            .OrderByDescending(row => row.Completed.Count).ThenByDescending(row => row.Open.Count)
+            .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ThenBy(row => row.Key, StringComparer.Ordinal).ToList();
         if (!data.Unattributed.IsEmpty)
             rows.Add(new("membership-unavailable", "Membership unavailable",
                 data.Unattributed.Where(pr => pr.Status == "active").ToArray(),
@@ -70,6 +70,7 @@ public partial class AnalysisOptions
     }
 
     private bool IsFeatureRegistrySelected => selectedOption == FeatureRegistrySource.Analysis;
+    private bool IsAnalysisRunning => isLoadingResults || featureRegistryLoading;
     private bool IsDisplayedAnalysisLoading => IsFeatureRegistrySelected ? featureRegistryLoading : isLoadingResults;
 
     private string? FeatureRegistryValidationError
@@ -183,7 +184,6 @@ public partial class AnalysisOptions
         }
         CloseAnalysisResults();
         var version = ++analysisOperationVersion;
-        featureRegistryTransitionVersion = version;
         var key = GetCacheKey(request.Analysis, request.View);
         featureRegistryCache.Remove(key);
         cachedExportRuns.Remove(key);
@@ -273,15 +273,14 @@ public partial class AnalysisOptions
     {
         if (option == FeatureRegistrySource.Analysis)
         {
-            featureRegistryTransitionVersion = analysisOperationVersion;
             isLoadingResults = false;
         }
     }
 
-    private bool SupersededByFeatureRegistry(int version) => version < featureRegistryTransitionVersion;
+    private bool IsCurrentAnalysis(int version) => !reportDisposed && version == analysisOperationVersion;
 
     private Task PublishOrdinaryAnalysisAsync(int version, Action publish) => InvokeAsync(() =>
     {
-        if (!SupersededByFeatureRegistry(version)) publish();
+        if (IsCurrentAnalysis(version)) publish();
     });
 }

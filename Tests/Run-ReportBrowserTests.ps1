@@ -1,5 +1,5 @@
 param(
-    [string[]] $Fixtures = @('source-selection', 'teams-select-all', 'gitCommits', 'git-role-icons', 'git-timing-details', 'git-timing-trends', 'git-timing-teams', 'workItems', 'incidentManagement', 'incident-active-groups', 'large', 'failed-export', 'slow-export', 'skipped-export', 'picker-stale', 'stale-module', 'incident-available-export', 'incident-unkeyed-export', 'feature-details', 'feature-trends', 'feature-teams', 'feature-empty', 'feature-failed', 'feature-files-failed', 'feature-slow', 'feature-late'),
+    [string[]] $Fixtures = @('source-selection', 'teams-select-all', 'gitCommits', 'git-role-icons', 'git-timing-details', 'git-timing-trends', 'git-timing-teams', 'workItems', 'incidentManagement', 'incident-active-groups', 'large', 'failed-export', 'slow-export', 'skipped-export', 'picker-stale', 'stale-module', 'incident-available-export', 'incident-unkeyed-export', 'feature-details', 'feature-trends', 'feature-teams', 'feature-empty', 'feature-title-work-items', 'feature-work-item-durations', 'feature-linked-prs-unavailable', 'feature-failed', 'feature-files-failed', 'feature-work-items-failed', 'feature-child-items-failed', 'feature-linked-prs-failed', 'feature-slow', 'feature-late'),
     [ValidateRange(1024, 65535)] [int] $Port = 5187,
     [switch] $NoBuild
 )

@@ -32,6 +32,12 @@ public sealed record FeatureRegistryPullRequest(
     ReportIdentity? CompletedBy, DateTimeOffset? CompletedAt, string Url)
 {
     public FeatureRegistryFileChanges? FileChanges { get; init; }
+    public ImmutableArray<int>? WorkItemIds { get; init; }
+    public ImmutableDictionary<int, FeatureRegistryWorkItem>? WorkItemDetails { get; init; }
+    public bool WorkItemDescendantsCaptured { get; init; }
+    public FeatureRegistryTitleWorkItemLookup? TitleWorkItemLookup { get; init; }
+    public ImmutableArray<FeatureRegistryLinkedPullRequest>? LinkedPullRequests { get; init; }
+    public ImmutableArray<FeatureRegistryUnavailableLinkedPullRequest> UnavailableLinkedPullRequests { get; init; } = [];
     public string EntityKey => $"MSDATA:{RepositoryId.ToUpperInvariant()}:{Id}";
     public ReportIdentity Attribution => Status == "active" ? Author : CompletedBy ?? new("Unavailable");
 }
@@ -39,6 +45,30 @@ public sealed record FeatureRegistryPullRequest(
 public sealed record FeatureRegistryFileChange(string Path, string ChangeType, string? OriginalPath = null);
 
 public sealed record FeatureRegistryFileChanges(int IterationId, ImmutableArray<FeatureRegistryFileChange> Files);
+
+public sealed record FeatureRegistryTitleWorkItemLookup(ImmutableArray<int> Candidates, ImmutableArray<int> Matched);
+
+public sealed record FeatureRegistryWorkItemTiming(DateTimeOffset? CreatedAt, DateTimeOffset? ClosedAt, string? State);
+
+public sealed record FeatureRegistryWorkItem(string? Title, FeatureRegistryWorkItemTiming Timing);
+
+public sealed record FeatureRegistryLinkedPullRequest(
+    Guid ProjectId, string Project, Guid RepositoryId, string Repository, int Id,
+    string Title, string Status, bool IsDraft, ImmutableArray<int> WorkItemIds)
+{
+    public DateTimeOffset? CreatedAt { get; init; }
+    public DateTimeOffset? CompletedAt { get; init; }
+    public ImmutableDictionary<int, FeatureRegistryWorkItemTiming>? WorkItemTimings { get; init; }
+    public string EntityKey => $"MSDATA:{ProjectId:D}:{RepositoryId:D}:{Id}";
+    public string Url => $"https://dev.azure.com/msdata/{ProjectId:D}/_git/{RepositoryId:D}/pullrequest/{Id}";
+}
+
+public sealed record FeatureRegistryUnavailableLinkedPullRequest(
+    Guid? ProjectId, Guid RepositoryId, int Id, int StatusCode, ImmutableArray<int> WorkItemIds)
+{
+    public ImmutableDictionary<int, FeatureRegistryWorkItemTiming>? WorkItemTimings { get; init; }
+    public string EntityKey => $"MSDATA:{ProjectId?.ToString("D") ?? "unrecorded-project"}:{RepositoryId:D}:{Id}";
+}
 
 public sealed class FeatureRegistrySnapshot
 {

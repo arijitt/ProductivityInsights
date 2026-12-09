@@ -17,6 +17,8 @@ internal static class DetailedReportPresentation
     internal static readonly object PersonSectionEndKey = new();
     internal static readonly object ItemSectionStartKey = new();
     internal static readonly object ItemSectionEndKey = new();
+    internal static readonly object FeatureRegistryContentStartKey = new();
+    internal static readonly object FeatureRegistryContentEndKey = new();
     internal static readonly object ItemHeadingTitleKey = new();
     internal static readonly object ContextSectionStartKey = new();
     internal static readonly object ContextSectionEndKey = new();
@@ -48,6 +50,8 @@ internal static class DetailedReportPresentation
             foreach (var block in document)
             {
                 token.ThrowIfCancellationRequested();
+                if (block.GetData(FeatureRegistryContentStartKey) is true)
+                    renderer.WriteLine("<div class=\"report-feature-pr-content\">");
                 if (block.GetData(GitRepositoryStartKey) is true)
                     renderer.WriteLine("<section class=\"report-git-repository\">");
                 if (block.GetData(GitMemberSummaryStartKey) is true)
@@ -66,6 +70,8 @@ internal static class DetailedReportPresentation
                     renderer.WriteLine("<div class=\"report-" + kind + "-content\">");
                 }
                 else renderer.Write(block);
+                if (block.GetData(FeatureRegistryContentEndKey) is true)
+                    renderer.WriteLine("</div>");
                 if (block.GetData(ItemSectionEndKey) is true)
                     renderer.WriteLine("</div></details>");
                 if (block.GetData(GitRepositoryEndKey) is true)
@@ -291,7 +297,7 @@ internal static class DetailedReportPresentation
         };
         private static readonly HashSet<string> FeatureRegistryLabels = new(StringComparer.Ordinal)
         {
-            "Source branch:", "Target branch:", "Created:", "Completed by:", "Completed:", "PR ID:"
+            "Source branch:", "Target branch:", "Created:", "Completed by:", "Completed:", "PR ID:", "Work Items:", "Linked PRs:", "Linked PR:", "Unavailable linked PR:"
         };
 
         private static readonly HashSet<string> WorkItemLabels = new(StringComparer.Ordinal)

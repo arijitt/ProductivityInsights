@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using ProductivityInsights.Models.Reports;
+using ProductivityInsights.Services.FeatureRegistry;
 using ProductivityInsights.Utilities;
 
 namespace ProductivityInsights.Services.Reports;
@@ -91,9 +92,12 @@ public static class MarkdownReportWriter
         {
             var data = document.Snapshot.FeatureRegistry!;
             var groups = FeatureRegistryReportPresentation.Contributors(data, token);
+            if (FeatureRegistryLinkedPullRequestFormatting.HasUnavailable(data))
+                Paragraph(FeatureRegistryLinkedPullRequestFormatting.UnavailableNotice);
             TeamRoster();
             BoxHeading($"\U0001F4CB {(Request.IsTeams ? "TEAM " : "")}FEATURE REGISTRY PULL REQUEST DETAILS BY PERSON:");
             Paragraph("Open PRs are grouped by author; completed PRs by their recorded completion actor (closedBy). Open PRs include drafts regardless of creation date; only completed PRs use the inclusive selected date range.");
+            Paragraph(FeatureRegistryLinkedPullRequestFormatting.CompletionDurationExplanation);
             if (!data.Unattributed.IsEmpty)
                 Paragraph("Zero counts mean no attributed PRs in the collected snapshot. Membership-unavailable PRs are listed separately and are not evidence of zero activity.");
             foreach (var group in groups)
@@ -140,6 +144,8 @@ public static class MarkdownReportWriter
                     var inlineTitle = navigation is not null && Request.IsTeams;
                     var itemStart = ItemHeading(inlineTitle
                         ? "\U0001F504 Pull Request:" : $"\U0001F504 Pull Request: #{pr.Id}");
+                    if (navigation is not null && !Request.IsTeams) output.Append("\n");
+                    var contentStart = output.Length;
                     Line("\U0001F464 Author: " + ReportFormatting.Identity(pr.Author));
                     Line("\U0001F50E Status: " + pr.Status + (pr.IsDraft ? " (draft)" : ""));
                     if (!inlineTitle) Line("\U0001F4AC Title: (Full PR title)");
@@ -150,6 +156,15 @@ public static class MarkdownReportWriter
                     Line("\u270D\uFE0F Completed by: " + (pr.CompletedBy is null ? "-" : ReportFormatting.Identity(pr.CompletedBy)));
                     Line("\U0001F4C5 Completed: " + ReportFormatting.Date(pr.CompletedAt));
                     Line("\U0001F511 PR ID: " + pr.Id);
+                    output.Markdown("\U0001F4CB Work Items: ");
+                    if (FeatureRegistryWorkItemFormatting.Notice(pr.WorkItemIds, pr.WorkItemDescendantsCaptured, pr.TitleWorkItemLookup) is { } workItemNotice)
+                        output.Markdown(workItemNotice + " ");
+                    output.Append("  \n");
+                    if (FeatureRegistryWorkItemFormatting.TitleNotice(pr.TitleWorkItemLookup) is { } titleNotice)
+                        Line(titleNotice);
+                    WorkItemTable(pr);
+                    Line("\U0001F517 Linked PRs: " + FeatureRegistryLinkedPullRequestFormatting.Notice(pr.LinkedPullRequests, pr.TitleWorkItemLookup, pr.UnavailableLinkedPullRequests.Length));
+                    LinkedPrTable(pr);
                     Line("\U0001F3E2 Organization: msdata");
                     Line("\U0001F5C2\uFE0F Repository ID: " + pr.RepositoryId);
                     Line("Source-qualified key: " + pr.EntityKey);
@@ -178,10 +193,85 @@ public static class MarkdownReportWriter
                         output.Append("\n");
                     }
                     Link(pr.Url, "\U0001F310 View Pull Request", linkRecordedUrl: navigation is not null && Request.IsTeams);
+                    navigation?.FeatureRegistryContentSection(contentStart, output.Length);
                     Rule();
                     output.Append("\n");
                     navigation?.ItemSection(itemStart, output.Length, inlineTitle ? pr.Title.AsMemory() : null);
                 }
+            }
+
+            void WorkItemTable(Models.FeatureRegistry.FeatureRegistryPullRequest pr)
+            {
+                if (pr.WorkItemIds is not { IsEmpty: false } ids) return;
+                output.Append("\n");
+                Header("Title", "Opened on", "Closed on", "Duration", "Link");
+                foreach (var id in ids)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var item = pr.WorkItemDetails?.GetValueOrDefault(id);
+                    var title = FeatureRegistryWorkItemFormatting.Title(item);
+                    output.Append("| ");
+                    if (codeBlocks is null) output.Markdown(title, table: true);
+                    else
+                    {
+                        if (!countOnly) codeBlocks.AddInline(output.Length, title);
+                        output.Append("`recorded-work-item-title`");
+                    }
+                    output.Append(" | "); output.Markdown(FeatureRegistryWorkItemFormatting.OpenedOn(item?.Timing), table: true);
+                    output.Append(" | "); output.Markdown(FeatureRegistryWorkItemFormatting.ClosedOn(item?.Timing), table: true);
+                    output.Append(" | "); output.Markdown(FeatureRegistryWorkItemFormatting.OpenDuration(item?.Timing, data.FinishedAt), table: true);
+                    output.Append(" | "); LinkedText("#" + id.ToString(CultureInfo.InvariantCulture), FeatureRegistryWorkItemFormatting.Url(id), table: true);
+                    output.Append(" |\n");
+                }
+                output.Append("\n");
+            }
+
+            void LinkedPrTable(Models.FeatureRegistry.FeatureRegistryPullRequest pr)
+            {
+                if (pr.LinkedPullRequests is not { IsEmpty: false } && pr.UnavailableLinkedPullRequests.IsEmpty) return;
+                output.Append("\n");
+                Header("Title", "Source Work Item", "Status", "Duration", "Link");
+                if (pr.LinkedPullRequests is { } linkedPrs)
+                    foreach (var linked in linkedPrs)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        output.Append("| ");
+                        if (codeBlocks is null) output.Markdown(linked.Title, table: true);
+                        else
+                        {
+                            if (!countOnly) codeBlocks.AddInline(output.Length, linked.Title);
+                            output.Append("`recorded-linked-pr-title`");
+                        }
+                        LinkedPrCells(linked.WorkItemIds, linked.WorkItemTimings, FeatureRegistryLinkedPullRequestFormatting.Status(linked),
+                            FeatureRegistryLinkedPullRequestFormatting.CompletionDuration(linked),
+                            FeatureRegistryLinkedPullRequestFormatting.Label(linked), linked.Url);
+                    }
+                foreach (var linked in pr.UnavailableLinkedPullRequests)
+                {
+                    token.ThrowIfCancellationRequested();
+                    output.Append("| Unavailable");
+                    LinkedPrCells(linked.WorkItemIds, linked.WorkItemTimings, FeatureRegistryLinkedPullRequestFormatting.Status(linked),
+                        "Unavailable", FeatureRegistryLinkedPullRequestFormatting.Reference(linked), null);
+                }
+                output.Append("\n");
+            }
+
+            void LinkedPrCells(ImmutableArray<int> ids, ImmutableDictionary<int, Models.FeatureRegistry.FeatureRegistryWorkItemTiming>? timings,
+                string status, string duration, string label, string? url)
+            {
+                output.Append(" | ");
+                for (var index = 0; index < ids.Length; index++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (index != 0) output.Append(", ");
+                    LinkedText("#" + ids[index].ToString(CultureInfo.InvariantCulture), FeatureRegistryWorkItemFormatting.Url(ids[index]), table: true);
+                    output.Markdown(" - Open time: " + FeatureRegistryWorkItemFormatting.OpenDuration(
+                        timings?.GetValueOrDefault(ids[index]), data.FinishedAt), table: true);
+                }
+                output.Append(" | "); output.Markdown(status, table: true);
+                output.Append(" | "); output.Markdown(duration, table: true);
+                output.Append(" | "); LinkedText(label, url, table: true);
+                output.Append(" |\n");
             }
 
             void PrSummary()

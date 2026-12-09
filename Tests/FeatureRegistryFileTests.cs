@@ -108,7 +108,7 @@ public static class FeatureRegistryFileTests
             Require(folds.Length == 4 && folds.All(fold => fold.Content.Contains("Changed Files (14)")
                 && fold.Content.Contains("iteration 3") && fold.Content.Contains("compareTo=0")),
                 "Every PR file list must be inside its own item disclosure with comparison provenance.");
-            foreach (var (pr, index) in records.Select((pr, index) => (pr, index)))
+            foreach (var (pr, index) in data.Completed.Concat(data.Open).Select((pr, index) => (pr, index)))
             {
                 var element = XElement.Parse("<section>" + folds[index].Content + "</section>");
                 var lines = element.Descendants("div").Where(node => (string?)node.Attribute("class") == "report-line report-file").ToArray();

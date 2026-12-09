@@ -148,6 +148,11 @@ try {
     const { targetId } = await cdp("Target.createTarget", { url: "about:blank" });
     ({ sessionId: pageSession } = await cdp("Target.attachToTarget", { targetId, flatten: true }));
     await cdp("Page.enable", {}, pageSession);
+    if (fixture === "feature-teams") {
+        await cdp("Page.addScriptToEvaluateOnNewDocument", {
+            source: `localStorage.setItem('theme','dark');`
+        }, pageSession);
+    }
     if (fixture === "stale-module") {
         await cdp("Fetch.enable", { patterns: [{ urlPattern: "*reportExport.module.js*", requestStage: "Request" }] }, pageSession);
         await cdp("Page.addScriptToEvaluateOnNewDocument", {
@@ -319,7 +324,7 @@ try {
         await checkFetchButton(".selected-manager-chip button");
         await evaluate("[...document.querySelectorAll('.manager-selection button')].find(button=>button.textContent.includes('Clear')).click()");
         await until(() => evaluate("!document.querySelector('.selected-manager-chip')"), "cleared fixture manager");
-        const tabs = [["Work Items",17],["Git Commits",26],["Incident Resolutions",5]];
+        const tabs = [["Work Items",17],["Git Commits",30],["Incident Resolutions",5]];
         for (const [label, total] of tabs) {
             await open(label);
             assert.deepEqual(await selection(), {total,selected:total,all:"true"}, label + " must default to Select All");
@@ -352,7 +357,7 @@ try {
         assert.equal(completedDownloads.length, 0, "Changing defaults must not start analysis or download reports");
     } else if (fixture.startsWith("feature-")) {
         await runFeatureRegistryBrowser({ fixture, url, profile, downloads, completedDownloads,
-            evaluate, cdp, until, clickExport, unzip });
+            evaluate, cdp, pageSession, until, clickExport, unzip });
     } else {
     await until(() => evaluate("!!document.querySelector('.analysis-export-btn') && !!window.Blazor"), "prepared application");
     assert.equal(await evaluate("typeof window.Radzen"), "object", "Radzen static assets did not load");

@@ -60,6 +60,48 @@ public static class SelectionAnalysisTests
         }
         VerifySelections();
         VerifyTeamsSourceRestore();
+        await VerifyRunAvailability();
+    }
+
+    private static async Task VerifyRunAvailability()
+    {
+        foreach (var analysis in new[] { "workItems", "gitCommits", "incidentManagement", "featureRegistry" })
+        foreach (var view in new[] { "details", "trends", "teams" })
+        {
+            var component = PreparedComponent(analysis == "featureRegistry" ? "gitCommits" : analysis);
+            Set(component, "selectedOption", analysis);
+            Set(component, "selectedView", view);
+            var loadingField = analysis == "featureRegistry" ? "featureRegistryLoading" : "isLoadingResults";
+            Require((bool)Get(component, "CanRunAnalysis")!, "Valid idle forms must allow analysis.");
+            Set(component, loadingField, true);
+            Require(!(bool)Get(component, "CanRunAnalysis")!, "Every analysis/view must block another run while collecting.");
+            await (Task)Call(component, "ProcessAnalysis")!;
+            await (Task)Call(component, "ConfirmAnalysis")!;
+            Require((int)Get(component, "analysisOperationVersion")! == 1,
+                "Queued run/confirm events must not start another analysis or invoke the modal while busy.");
+            Set(component, loadingField, false);
+            Require((bool)Get(component, "CanRunAnalysis")!, "Completed or failed collection must re-enable a valid form.");
+
+            using var cancellation = new CancellationTokenSource();
+            if (analysis == "featureRegistry")
+            {
+                Set(component, "featureRegistryRequest", Call(component, "CaptureReportRequest"));
+                Set(component, "featureRegistryCancellation", cancellation);
+            }
+            else if (analysis == "incidentManagement") Set(component, "incidentManagementCancellation", cancellation);
+            Set(component, loadingField, true);
+            Call(component, "CloseAnalysisResults");
+            Require((bool)Get(component, "CanRunAnalysis")! && (string)Get(component, "analysisResultHtml")! == "",
+                "Closing an active result must immediately release its run button and clear the results.");
+            if (analysis is "featureRegistry" or "incidentManagement")
+                Require(cancellation.IsCancellationRequested, "Closing must signal the collector's cancellation token.");
+            Require(!(bool)Call(component, "IsCurrentAnalysis", 1)!, "Canceled runs must no longer publish progress or completion.");
+            var current = (int)Get(component, "analysisOperationVersion")!;
+            Set(component, loadingField, true);
+            Require((bool)Call(component, "IsCurrentAnalysis", current)!
+                && !(bool)Call(component, "IsCurrentAnalysis", 1)! && !(bool)Get(component, "CanRunAnalysis")!,
+                "Only the current run may release the button after a cancel/restart.");
+        }
     }
 
     private static SelectionAnalysisRequest RequestFor(string analysis, params AnalysisSource[] sources) =>

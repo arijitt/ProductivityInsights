@@ -29,6 +29,7 @@ public static class CompatibilityTests
         var currentCss = File.ReadAllText(Path.Combine(root, "Components", "Pages", "AnalysisOptions.razor.css"))
             .Replace(".analysis-export-btn", ".analysis-pdf-btn");
         currentCss = Regex.Replace(currentCss, @"\.report-export-status\s*\{[^}]*\}", "");
+        currentCss = Regex.Replace(currentCss, @"\.feature-registry-linked-table :is\(th, td\)\s*\{[^}]*\}", "");
         Require(NormalizeLines(baselineCss) == NormalizeLines(currentCss),
             "Existing UX report styling changed.");
 
@@ -42,6 +43,13 @@ public static class CompatibilityTests
     private static string NormalizePage(string value)
     {
         value = value.Replace("\r\n", "\n");
+        value = value.Replace(" @onclick=\"ConfirmAnalysis\" disabled=\"@IsAnalysisRunning\"", " @onclick=\"ConfirmAnalysis\"")
+            .Replace("!IsAnalysisRunning && HasSelectedSources", "HasSelectedSources")
+            .Replace("        if (IsAnalysisRunning) return;\n", "")
+            .Replace("        var confirmationVersion = analysisOperationVersion;\n", "")
+            .Replace("        if (IsAnalysisRunning || !IsCurrentAnalysis(confirmationVersion)) return;\n", "")
+            .Replace("        if (IsAnalysisRunning)\n        {\n            analysisOperationVersion++;\n"
+                + "            incidentManagementCancellation?.Cancel();\n            isLoadingResults = false;\n        }\n", "");
         value = value.Replace("                    @if (selectedOption == \"gitCommits\" && selectedView != \"trends\" && displayedExportRun is { Completed: true, CommitTiming: { } timing })\n"
             + "                    {\n"
             + "                        <GitCommitTimingLoader @ref=\"gitTimingLoader\" State=\"@timing\" Changed=\"OnGitCommitTimingChanged\" />\n"
@@ -76,8 +84,15 @@ public static class CompatibilityTests
         value = NormalizeFeatureRegistryHooks(value);
         value = NormalizeTeamsSelectionDefaults(value);
         value = NormalizeWorkItemSourceSelections(value);
+        value = value.Replace("\"CosmosAnalytics\", \"ArcadiaSparkPROD\"", "\"CosmosAnalytics\"")
+            .Replace("\"BBC-Billing\", \"ArcadiaSparkPROD\"", "\"BBC-Billing\"")
+            .Replace("\"A365_RP\", \"BBC-Billing\"", "\"A365_RP\"")
+            .Replace("\"HDInsight-Hilo\", \"A365_RP\"", "\"HDInsight-Hilo\"")
+            .Replace("\"OneInfra-Envy\", \"A365_RP\"", "\"OneInfra-Envy\"");
         value = NormalizeHiloGitSelection(value);
-        value = value.Replace("\"SynapseES-Ev2\", \"OneInfra-Envy\"", "\"SynapseES-Ev2\"")
+        value = value.Replace("\"OneInfra-Envy\", \"CosmosAnalytics\"", "\"OneInfra-Envy\"")
+            .Replace("        (\"msdata\", \"Cosmos\", new[]\n        {\n            \"CosmosAnalytics\"\n        }),\n", "")
+            .Replace("\"SynapseES-Ev2\", \"OneInfra-Envy\"", "\"SynapseES-Ev2\"")
             .Replace("\"AIAgents\", \"SynapseES-Ev2\"", "\"AIAgents\"");
         value = value.Replace("class=\"btn btn-primary text-nowrap\"\n                                            @onclick=\"@(() => LoadOrgTreeForManagerAsync(user))\"",
             "class=\"btn btn-primary btn-sm\"\n                                            @onclick=\"@(() => LoadOrgTreeForManagerAsync(user))\"")
@@ -122,7 +137,7 @@ public static class CompatibilityTests
             "        if (RestoreFeatureRegistryResults(option, view)) return;\n",
             "        if (CloseFeatureRegistryResults()) return;\n",
             "            \"featureRegistry\" => \"Feature Registry Analysis\",\n",
-            "                    if (SupersededByFeatureRegistry(operationVersion)) return;\n"
+            "                    if (!IsCurrentAnalysis(operationVersion)) return;\n"
         }) value = value.Replace(hook, "");
         return value.Replace("await PublishOrdinaryAnalysisAsync(operationVersion, () =>", "await InvokeAsync(() =>");
     }

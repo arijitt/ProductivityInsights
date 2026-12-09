@@ -4,14 +4,157 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export async function runFeatureRegistryBrowser({ fixture, url, profile, downloads, completedDownloads,
-    evaluate, cdp, until, clickExport, unzip }) {
+    evaluate, cdp, pageSession, until, clickExport, unzip }) {
     const state = async () => await (await fetch(new URL("feature-fixture-state", url))).json();
+    const titleWorkItems = fixture === "feature-title-work-items";
+    const missingLinkedPrs = fixture === "feature-linked-prs-unavailable";
+    const unavailableNotice = "Some linked PR metadata is unavailable (HTTP 404: missing or inaccessible). Recorded references and linking work items are retained; Feature Registry PR counts are unchanged. Run Analysis to retry.";
+    const unavailableKey = "MSDATA:20000000-0000-0000-0000-000000000002:30000000-0000-0000-0000-000000000002:11";
+    const linkedHeaders = ["Title", "Source Work Item", "Status", "Duration", "Link"];
+    const workItemHeaders = ["Title", "Opened on", "Closed on", "Duration", "Link"];
+    const workItemIds = id => ({1:titleWorkItems?[1,101,1101,1201]:[101,1101,1201],2:[],3:[301,302,1302],4:[101,401,1101,1201]}[id]);
+    const workItemDuration = id => fixture === "feature-work-item-durations" && id === 101 ? "N/A (not completed)"
+        : fixture === "feature-work-item-durations" && id === 1201 ? "Unavailable - creation time was not captured; run analysis again."
+        : `${id}.50 hours (to recorded close)`;
+    const workItemText = ids => ids.map(id=>`#${id} - Open time: ${workItemDuration(id)}`).join(', ');
+    const workItemRow = id => {
+        const utc = value => new Date(value).toISOString().replace('T',' ').replace('.000Z',' UTC');
+        const start = Date.parse('2026-07-01T00:00:00Z');
+        const open = fixture === 'feature-work-item-durations' && id === 101;
+        const missingDate = fixture === 'feature-work-item-durations' && id === 1201;
+        return [id === 1 ? 'Unavailable' : `Work item ${id} <script>unsafe()</script> | [text]`,
+            id === 1 || missingDate ? 'Unavailable' : utc(open ? start : start-id*3600000),
+            id === 1 || open ? 'Not recorded' : '2026-07-01 00:30:00 UTC',
+            id === 1 ? 'Unavailable - creation time was not captured; run analysis again.' : workItemDuration(id), `#${id}`];
+    };
+    const unavailableCells = ["Unavailable", workItemText([1201]), "Unavailable (HTTP 404: missing or inaccessible)", "Unavailable",
+        "PR #11 (repository 30000000-0000-0000-0000-000000000002; project 20000000-0000-0000-0000-000000000002)"];
+    const linkedPrs = id => {
+        const linked = (number, items, other = false) => {
+            const projectId = `20000000-0000-0000-0000-00000000000${other ? 2 : 1}`;
+            const repositoryId = `30000000-0000-0000-0000-00000000000${other ? 2 : 1}`;
+            const label = `${other ? 'HDInsight/Worker' : 'A365/Engine'} #${number}`;
+            const title = `Linked PR ${number} <script>unsafe()</script> | [text]`;
+            const status = number === 13 ? 'abandoned' : number === 11 && !other ? 'active (draft)' : 'completed';
+            return {key:`MSDATA:${projectId}:${repositoryId}:${number}`, label,
+                href:`https://dev.azure.com/msdata/${projectId}/_git/${repositoryId}/pullrequest/${number}`,
+                title,status,duration:status==='completed'?'48.50 hours':'N/A (not completed)',
+                workItems:items.map(item=>`https://dev.azure.com/msdata/_workitems/edit/${item}`), workItemText:workItemText(items), safe:true};
+        };
+        return id === 2 ? [] : id === 3 ? [linked(13,[302])]
+            : [linked(11,[101,1101]),linked(12,id===4?[401,1101]:[1101]),...(missingLinkedPrs?[]:[linked(11,[1201],true)])];
+    };
     const rowButtons = `[...document.querySelectorAll('.nav-tabs:not(.nav-tabs-vertical) button')]`;
     const viewButtons = `[...document.querySelectorAll('.nav-tabs-vertical button')]`;
     const clickTab = async label => await evaluate(`${rowButtons}.find(button=>button.textContent.trim()===${JSON.stringify(label)}).click()`);
     const clickView = async label => await evaluate(`${viewButtons}.find(button=>button.textContent.trim()===${JSON.stringify(label)}).click()`);
     const runButton = `[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='Run Analysis')`;
+    const setTheme = async theme => {
+        const toggle = `document.querySelector('button[title^="Toggle dark mode"]')`;
+        await until(() => evaluate(`Object.getOwnPropertyNames(${toggle} ?? {}).some(key=>key.startsWith('_blazorEvents_'))`), "theme toggle hydration");
+        if (await evaluate(`document.documentElement.getAttribute('data-bs-theme')`) !== theme)
+            await evaluate(`${toggle}.click()`);
+        await until(() => evaluate(`document.documentElement.getAttribute('data-bs-theme')===${JSON.stringify(theme)}
+            && ${toggle}.title.endsWith(${JSON.stringify(theme === "dark" ? "True)" : "False)")})`), "theme toggle " + theme);
+        await evaluate(`(async () => {
+            const results=document.querySelector('.feature-registry-results');
+            results.getBoundingClientRect();
+            // The real theme toggle restarts the detail-row entrance animation.
+            for(const animation of results.getAnimations({subtree:true}))
+                if(Number.isFinite(animation.effect.getComputedTiming().endTime))animation.finish();
+            await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+        })()`);
+    };
+    const checkPaintedTableBorders = async () => {
+        const previous = await evaluate(`(() => {
+            const sheet=[...document.styleSheets].find(sheet=>sheet.href?.endsWith('/ProductivityInsights.styles.css'));
+            if(!sheet)throw new Error('Component stylesheet did not load');
+            const frameRules=[];
+            // Simulate a cached stylesheet from before the linked-table styles were added.
+            [...sheet.cssRules].forEach((rule,index)=>{
+                if(rule.selectorText?.includes('.feature-registry-linked-table')) {
+                    frameRules.push({index,cssText:rule.cssText});
+                    rule.style.removeProperty('border');rule.style.removeProperty('border-radius');rule.style.removeProperty('padding');
+                }
+            });
+            return {theme:document.documentElement.getAttribute('data-bs-theme'),savedTheme:localStorage.getItem('theme'),
+                x:scrollX,y:scrollY,frameRules};
+        })()`);
+        try {
+            // Capture hides scrollbars; hide them before measuring to avoid shifting centered tables.
+            await cdp("Emulation.setScrollbarsHidden", { hidden:true }, pageSession);
+            await setTheme('light');
+            await setTheme('dark');
+            for (const width of [1280,600]) {
+                await cdp("Emulation.setDeviceMetricsOverride", { width,height:900,deviceScaleFactor:1,mobile:false }, pageSession);
+                const count = await evaluate(`document.querySelectorAll('.feature-registry-linked-table,.feature-registry-work-item-table').length`);
+                for (let index = 0; index < count; index++) {
+                    const bounds = await evaluate(`(async () => {
+                        const table=document.querySelectorAll('.feature-registry-linked-table,.feature-registry-work-item-table')[${index}];
+                        const row=table.tBodies[0].rows[table.tBodies[0].rows.length-1];
+                        const frame=table.closest('.table-responsive');
+                        frame.scrollIntoView({block:'start',behavior:'instant'});
+                        // Keep the sticky theme bar outside captures of tall tables.
+                        window.scrollBy({top:-((document.querySelector('.top-row')?.getBoundingClientRect().height??0)+16),behavior:'instant'});
+                        await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+                        const rect=frame.getBoundingClientRect();
+                        const x=Math.floor(rect.left+scrollX)-4,y=Math.floor(rect.top+scrollY)-4;
+                        return {clip:{x,y,width:Math.ceil(rect.right+scrollX)+4-x,height:Math.ceil(rect.bottom+scrollY)+4-y,scale:1},
+                            padding:[...table.querySelectorAll('th,td')].map(cell=>{
+                                const style=getComputedStyle(cell);
+                                return [parseFloat(style.paddingLeft),parseFloat(style.paddingRight)];
+                            }),
+                            columns:[...row.cells].map(cell=>{const box=cell.getBoundingClientRect();return Math.floor(box.left+scrollX+box.width/2-x);})};
+                    })()`);
+                    assert(bounds.padding.every(sides=>sides.every(value=>value>=12)),
+                        `Every linked-PR header and cell must have horizontal breathing room at ${width}px, including with cached CSS: ${JSON.stringify(bounds.padding)}`);
+                    const screenshot = await cdp("Page.captureScreenshot", {
+                        format:"png",captureBeyondViewport:true,clip:bounds.clip
+                    }, pageSession);
+                    if (process.env.REPORT_TEST_ARTIFACTS)
+                        await writeFile(join(process.env.REPORT_TEST_ARTIFACTS, `${fixture}-linked-frame-${width}-${index}.png`), Buffer.from(screenshot.data, "base64"));
+                    const painted = await evaluate(`(async () => {
+                        const image=new Image();image.src=${JSON.stringify("data:image/png;base64,"+screenshot.data)};await image.decode();
+                        const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
+                        const context=canvas.getContext('2d');context.drawImage(image,0,0);
+                        const pixels=context.getImageData(0,0,image.width,image.height).data;
+                        const white=(x,y)=>{const at=(y*image.width+x)*4;
+                            return pixels[at]>=245&&pixels[at+1]>=245&&pixels[at+2]>=245&&pixels[at+3]===255;};
+                        const rows=Array.from({length:image.height-32},(_,y)=>y+16);
+                        const columns=Array.from({length:image.width-32},(_,x)=>x+16);
+                        const first=Array.from({length:8},(_,index)=>index);
+                        const bottom=first.map(index=>image.height-8+index),right=first.map(index=>image.width-8+index);
+                        const horizontal=edges=>Math.max(...edges.map(y=>columns.filter(x=>white(x,y)).length/columns.length));
+                        const vertical=edges=>Math.max(...edges.map(x=>rows.filter(y=>white(x,y)).length/rows.length));
+                        return {cells:${JSON.stringify(bounds.columns)}.map(x=>bottom.some(y=>white(x,y))),
+                            coverage:{top:horizontal(first),bottom:horizontal(bottom),left:vertical(first),right:vertical(right)}};
+                    })()`);
+                    assert.deepEqual(painted.cells, Array(5).fill(true), `White final-row border must be painted under all columns at ${width}px: ${JSON.stringify(painted)}`);
+                    for (const [edge, coverage] of Object.entries(painted.coverage))
+                        assert(coverage>=0.95, `The ${edge} white table border must be continuous at ${width}px: ${JSON.stringify(painted)}`);
+                }
+            }
+        } finally {
+            await cdp("Emulation.clearDeviceMetricsOverride", {}, pageSession);
+            await cdp("Emulation.setScrollbarsHidden", { hidden:false }, pageSession);
+            await setTheme(previous.theme ?? 'light');
+            await evaluate(`(() => {
+                const previous=${JSON.stringify(previous)};
+                const sheet=[...document.styleSheets].find(sheet=>sheet.href?.endsWith('/ProductivityInsights.styles.css'));
+                for(const rule of previous.frameRules) {
+                    sheet.deleteRule(rule.index);sheet.insertRule(rule.cssText,rule.index);
+                }
+                if(previous.theme===null)document.documentElement.removeAttribute('data-bs-theme');
+                else document.documentElement.setAttribute('data-bs-theme',previous.theme);
+                if(previous.savedTheme===null)localStorage.removeItem('theme');
+                else localStorage.setItem('theme',previous.savedTheme);
+                window.scrollTo({left:previous.x,top:previous.y,behavior:'instant'});
+            })()`);
+        }
+    };
     await until(() => evaluate(`Object.getOwnPropertyNames(${runButton} ?? {}).some(key=>key.startsWith('_blazorEvents_'))`), "form hydration");
+    if (fixture === "feature-teams")
+        assert.equal(await evaluate(`document.documentElement.getAttribute('data-bs-theme')`), 'dark', "Restore the saved dark theme on startup");
     assert.deepEqual(await evaluate(`${rowButtons}.map(button=>button.textContent.trim())`),
         ["Work Items", "Git Commits", "Incident Resolutions", "Feature Registry"]);
     assert.equal(await evaluate(`document.querySelectorAll('.teams-manager-warning').length`), 0,
@@ -79,7 +222,7 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
                 });
             }
             return {themes,columns:[...table.querySelectorAll('col')].map(col=>col.style.width),
-                headings:[...table.querySelectorAll('thead tr:last-child th')].map(th=>th.textContent),
+                headings:[...table.querySelectorAll(':scope > thead > tr:last-child > th')].map(th=>th.textContent),
                 spacing:getComputedStyle(table.parentElement.parentElement).marginTop};
         } finally {
             if(previousTheme===null)document.documentElement.removeAttribute('data-bs-theme');
@@ -166,6 +309,7 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
         assert(!("Trend Interval" in result.fields));
     };
     const run = async () => {
+        assert.equal(await evaluate(`${runButton}.disabled`), false, "Idle or failed PR analysis must allow another run");
         await evaluate(`${runButton}.click()`);
         await until(() => evaluate(`document.querySelector('#analysisModal.show .analysis-params h6')?.textContent
             === 'Analysis Type: Feature Registry Analysis'`), "PR confirmation content");
@@ -176,6 +320,8 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
     await run();
     if (fixture === "feature-slow" || fixture === "feature-late") {
         await until(() => evaluate(`!!document.querySelector('.feature-registry-results [role=status]')`), "PR collection started");
+        assert.equal(await evaluate(`${runButton}.disabled && document.querySelector('#analysisModal .btn-primary').disabled`), true,
+            "Feature Registry must disable run and confirm throughout collection");
         await until(() => evaluate(`(() => {
             const loading=document.querySelector('.feature-registry-results [role=status]');
             const rect=loading?.getBoundingClientRect();
@@ -192,9 +338,21 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
         await clickTab("Feature Registry");
         await until(() => evaluate(`!!document.querySelector('#featureRegistryStart')`), "return after cancelled PR run");
         assert.equal(await evaluate(`document.querySelector('.feature-registry-results') === null`), true, "Late result must not be cached");
+        await run();
+        await until(() => evaluate(`${runButton}.disabled && !!document.querySelector('.analysis-close-btn')`), "second PR run started");
+        await evaluate(`document.querySelector('.analysis-close-btn').click()`);
+        await until(() => evaluate(`!${runButton}.disabled && !document.querySelector('#analysisResultsContainer')`),
+            "X immediately cancels the PR run and releases Run Analysis");
+        await run();
+        await until(() => evaluate(`${runButton}.disabled && !!document.querySelector('.feature-registry-results [role=status]')`),
+            "replacement PR run remains disabled while collecting");
+        await until(() => evaluate(`document.querySelector('.analysis-export-btn')?.dataset.reportReady==='true' && !${runButton}.disabled`),
+            "replacement PR analysis completes and re-enables Run Analysis");
+        assert.equal((await state()).runs, 3, "Disabled controls must not start additional PR runs");
         return;
     }
-    if (fixture === "feature-failed" || fixture === "feature-files-failed") {
+    if (fixture === "feature-failed" || fixture === "feature-files-failed" || fixture === "feature-work-items-failed"
+        || fixture === "feature-child-items-failed" || fixture === "feature-linked-prs-failed") {
         await until(() => evaluate(`document.querySelector('.feature-registry-results [role=alert]')?.textContent.includes('403')`), "atomic PR failure");
         assert.equal(await evaluate(`document.querySelectorAll('.feature-registry-results .contributor-row').length`), 0);
         assert.equal(await evaluate(`document.querySelector('.analysis-export-btn').disabled`), true);
@@ -203,6 +361,7 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
     const empty = fixture === "feature-empty";
     await until(() => evaluate(`!!document.querySelector('.feature-registry-results')
         && document.querySelector('.analysis-export-btn')?.dataset.reportReady==='true'`), "complete PR snapshot");
+    assert.equal(await evaluate(`${runButton}.disabled`), false, "A completed PR snapshot must re-enable Run Analysis");
     await until(async () => await evaluate(`window.featureScrollCalls`) === (await state()).runs,
         "one automatic scroll for each confirmed PR run");
     assert.equal(await evaluate(`(() => {
@@ -221,7 +380,7 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
         assert.deepEqual(await resultStyles(false), gitResultStyles, "PR summary must match Git spacing, columns, header, rows and expand controls in both themes");
         assert.deepEqual(await evaluate(`[...document.querySelectorAll('.feature-registry-results .contributor-row')].map(row=>
             [row.cells[0].textContent.trim(),row.cells[1].textContent.replace(/\\s+/g,' ').trim()])`),
-            [["Alice Author", "Open PRs: 2; Completed PRs: 0."], ["Bob Closer", "Open PRs: 0; Completed PRs: 2."]]);
+            [["Bob Closer", "Open PRs: 0; Completed PRs: 2."], ["Alice Author", "Open PRs: 2; Completed PRs: 0."]]);
         const beforeExpansion = await state();
         await evaluate(`document.querySelector('.feature-registry-results .expand-btn').click()`);
         await until(() => evaluate(`document.querySelectorAll('.feature-registry-results .details-row').length===1`), "PR contributor expansion");
@@ -251,15 +410,126 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
             }
         })()`);
         for (const theme of dividers)
-            assert.deepEqual(theme, [[2, 0], [0, 2]].map(([open, completed]) => ({
+            assert.deepEqual(theme, [[0, 2], [2, 0]].map(([open, completed]) => ({
                 width: "3px", style: "solid", opacity: "1", visible: true, followedByCompleted: true, open, completed
             })), "A bold divider must separate open and completed PR lists in both themes, including empty groups");
         assert.deepEqual(await evaluate(`[...document.querySelectorAll('.feature-registry-results [data-pr-key]')].map(node=>node.dataset.prKey.split(':').at(-1))`),
-            ["1", "2", "4", "3"], "All captured PRs remain accessible in their original within-group order");
+            ["4", "3", "1", "2"], "All captured PRs remain accessible in their original within-group order");
+        assert.deepEqual(await evaluate(`(() => {
+            const theme=document.documentElement.getAttribute('data-bs-theme');
+            try {return ['light','dark'].map(value=>{
+                document.documentElement.setAttribute('data-bs-theme',value);
+                return [...document.querySelectorAll('.feature-registry-results .commit-entry')].map(entry=>{
+                    const heading=entry.querySelector('.commit-header').getBoundingClientRect();
+                    const title=entry.querySelector('.feature-registry-pr-title').getBoundingClientRect();
+                    const metadata=entry.querySelector('.feature-registry-pr-metadata');
+                    const fields=[...metadata.querySelectorAll(':scope > .commit-info')];
+                    return Math.abs(heading.left-entry.getBoundingClientRect().left)<1
+                        && Math.abs(title.left-metadata.getBoundingClientRect().left)<1 && metadata.getBoundingClientRect().left-heading.left>=20
+                        && fields.length===10 && entry.querySelectorAll('.commit-info').length===fields.length
+                        && fields.every(field=>Math.abs(field.getBoundingClientRect().left-metadata.getBoundingClientRect().left)<1
+                            && field.getBoundingClientRect().right<=entry.getBoundingClientRect().right+1);
+                });
+            });} finally {
+                if(theme===null)document.documentElement.removeAttribute('data-bs-theme');
+                else document.documentElement.setAttribute('data-bs-theme',theme);
+            }
+        })()`), [Array(4).fill(true),Array(4).fill(true)],
+            "Title and all other PR fields must share one inward metadata block beneath the unchanged Pull Request heading in both themes");
+        assert.equal(await evaluate(`document.querySelector('.feature-registry-duration')===null
+            && !document.querySelector('.feature-registry-results').textContent.includes('Open duration:')`),true,
+            "The primary Feature Registry PR must not display Open duration");
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.feature-registry-linked-prs')].filter(field=>
+            field.querySelector('table')).map(field=>{
+                const label=field.querySelector('strong').getBoundingClientRect();
+                const table=field.querySelector('table');
+                return table.getBoundingClientRect().top>=label.bottom
+                    && [...table.querySelectorAll('th')].map(cell=>cell.textContent).join('|')===${JSON.stringify(linkedHeaders.join('|'))}
+                    && [...table.querySelectorAll('tbody tr')].every(row=>row.cells.length===5
+                        && Number.parseFloat(getComputedStyle(row.cells[0]).padding)>0);
+            })`), Array(3).fill(true),
+            "Linked PRs must use a padded five-column table beneath their label");
+        await checkPaintedTableBorders();
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.feature-registry-work-item-table')].map(table=>({
+            id:Number(table.closest('.commit-entry').dataset.prKey.split(':').at(-1)),
+            headers:[...table.querySelectorAll('th')].map(cell=>cell.textContent),
+            rows:[...table.tBodies[0].rows].map(row=>[...row.cells].map(cell=>cell.textContent.trim()))
+        }))`), [4,3,1].map(id=>({id,headers:workItemHeaders,rows:workItemIds(id).map(workItemRow)})),
+            'Each PR must show its own roots and children in the five-column Work Items table, with captured titles and UTC dates');
+        const previousTheme = await evaluate(`document.documentElement.getAttribute('data-bs-theme')`);
+        const frameThemes = [];
+        try {
+            for (const theme of ['light','dark']) {
+                await setTheme(theme);
+                const padded = await evaluate(`[...document.querySelectorAll(':is(.feature-registry-linked-table,.feature-registry-work-item-table) :is(th,td)')].every(cell=>{
+                    const style=getComputedStyle(cell);
+                    return parseFloat(style.paddingLeft)>=12 && parseFloat(style.paddingRight)>=12;
+                })`);
+                assert(padded, `Linked-PR table text must have left and right padding in ${theme} mode`);
+                frameThemes.push(await evaluate(`[...document.querySelectorAll('.feature-registry-linked-table-frame,.feature-registry-work-item-table-frame')].map(frame=>{
+                    const style=getComputedStyle(frame);
+                    return ['Top','Right','Bottom','Left'].every(side=>Number.parseFloat(style['border'+side+'Width'])>=2
+                        && style['border'+side+'Style']==='solid' && style['border'+side+'Color']==='rgb(255, 255, 255)');
+                })`));
+            }
+        } finally {
+            await setTheme(previousTheme ?? 'light');
+        }
+        assert.deepEqual(frameThemes, [Array(6).fill(true),Array(6).fill(true)],
+            "Linked-PR tables must have a strong white outer frame and retain the final-row border in both themes");
         assert.equal(await evaluate(`document.querySelectorAll('.feature-registry-results script').length`), 0);
-        assert.equal(await evaluate(`[...document.querySelectorAll('.feature-registry-results .commit-entry a')].every(a=>
+        assert.equal(await evaluate(`[...document.querySelectorAll('.feature-registry-results .commit-info:not(.feature-registry-work-items):not(.feature-registry-linked-prs) a')].every(a=>
             a.hostname==='dev.azure.com' && a.rel.includes('noopener') && a.textContent.includes('<script>unsafe()</script>'))`), true);
-        assert.equal(await evaluate(`document.querySelector('.feature-registry-results .commit-entry').textContent.includes('(draft)')`), true);
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.feature-registry-results .commit-entry')].map(entry=>{
+            const field=entry.querySelector('.feature-registry-work-items');
+            return {id:Number(entry.dataset.prKey.split(':').at(-1)),
+                label:field.querySelector('strong').textContent,
+                notice:field.querySelector('.feature-registry-work-item-notice')?.textContent.trim()??null,
+                links:[...field.querySelectorAll('a')].map(link=>({text:link.textContent,href:link.href,
+                    safe:link.target==='_blank'&&link.rel.includes('noopener')&&link.rel.includes('noreferrer')}))};
+        })`), [4,3,1,2].map(id=>({id,label:'Work Items:',
+            notice:id===2?'No verified work items from the PR title.':null,
+            links:({1:titleWorkItems?[1,101,1101,1201]:[101,1101,1201],2:[],3:[301,302,1302],4:[101,401,1101,1201]}[id]).map(item=>({text:'#'+item,
+                href:'https://dev.azure.com/msdata/_workitems/edit/'+item,safe:true}))})),
+            "Every PR must show all captured work items and descendants, with only verified empty associations noted");
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.feature-registry-results .commit-entry')].flatMap(entry=>{
+            const notice=entry.querySelector('.feature-registry-title-work-items');
+            return notice?[{id:Number(entry.dataset.prKey.split(':').at(-1)),text:notice.textContent.trim()}]:[];
+        })`), [
+            ...(titleWorkItems?[{id:1,text:'Title-derived work item IDs (inferred): 1.'}]:[]),
+            {id:2,text:'Title numbers not verified (missing or inaccessible): 2.'}
+        ], "Title lookup must distinguish inferred matches from unavailable numbers without relabeling recorded links");
+        assert.equal(await evaluate(`[...document.querySelectorAll('.feature-registry-title-work-items')].every(notice=>
+            notice.tagName==='SPAN'&&notice.parentElement.matches('.feature-registry-work-items'))`), true,
+            "Title-derived provenance must remain with the work item links rather than a separate unindented row");
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.feature-registry-results .commit-entry')].map(entry=>{
+            const field=entry.querySelector('.feature-registry-linked-prs');
+            return {id:Number(entry.dataset.prKey.split(':').at(-1)),
+                person:entry.closest('.details-row').previousElementSibling.cells[0].textContent.trim(),
+                label:field.querySelector('strong').textContent,
+                notice:field.querySelector('.feature-registry-linked-notice')?.textContent.trim()??null,
+                linked:[...field.querySelectorAll('tr[data-linked-pr-key]')].map(item=>{
+                    const anchors=[...item.querySelectorAll('a')];
+                    const link=item.cells[4].querySelector('a');
+                    return {key:item.dataset.linkedPrKey,label:link.textContent,href:link.href,
+                        title:item.cells[0].textContent,status:item.cells[2].textContent,duration:item.cells[3].textContent,
+                        workItems:[...item.cells[1].querySelectorAll('a')].map(a=>a.href),
+                        workItemText:item.cells[1].textContent.trim(),
+                        safe:anchors.every(a=>a.target==='_blank'&&a.rel.includes('noopener')&&a.rel.includes('noreferrer'))};
+                })};
+        })`), [4,3,1,2].map(id=>({id,person:id<3?'Alice Author':'Bob Closer',label:'Linked PRs:',
+            notice:id===2?'No linked PRs found for verified work items; unverified title candidates are not covered.':missingLinkedPrs&&[1,4].includes(id)?unavailableNotice:null,linked:linkedPrs(id)})),
+            "Linked PRs must remain under the correct person's Feature Registry PR, deduplicated with all matching work items");
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.feature-registry-results [data-unavailable-linked-pr-key]')].map(item=>({
+            id:Number(item.closest('.commit-entry').dataset.prKey.split(':').at(-1)),key:item.dataset.unavailableLinkedPrKey,
+            cells:[...item.cells].map(cell=>cell.textContent.trim()),links:[...item.querySelectorAll('a')].map(a=>a.href)}))`),
+            missingLinkedPrs?[4,1].map(id=>({id,key:unavailableKey,cells:unavailableCells,
+                links:['https://dev.azure.com/msdata/_workitems/edit/1201']})):[],
+            "Unavailable references must remain under their originating PR/person with work item links, not broken PR links");
+        assert.equal(await evaluate(`document.querySelector('.feature-registry-linked-warning')?.textContent.trim()??null`),
+            missingLinkedPrs?unavailableNotice:null, "Linked metadata gaps must be visible even when contributor rows are collapsed");
+        assert.equal(await evaluate(`[...document.querySelectorAll('.feature-registry-results .commit-entry')]
+            .find(entry=>entry.dataset.prKey.endsWith(':1')).textContent.includes('(draft)')`), true);
         assert.deepEqual(await state(), beforeExpansion, "PR expansion must use the snapshot without source calls");
         await evaluate(`[...document.querySelectorAll('.feature-registry-results .expand-btn')].forEach(button=>button.click())`);
         await until(() => evaluate(`document.querySelectorAll('.feature-registry-results .details-row').length===0`), "PR contributor collapse");
@@ -330,6 +600,39 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
             }
             assert(!text.includes("2027-01") && !text.includes("<script>"));
             assert(empty ? !text.includes("PR 1") : text.includes("PR 1") && text.includes("PR 4") && !text.includes("PR 5"));
+            if (!empty) {
+                assert.deepEqual(await evaluate(`(() => {
+                    const report=new DOMParser().parseFromString(${JSON.stringify(text)},'text/html');
+                    return [...report.querySelectorAll('table')].filter(table=>[...table.querySelectorAll('thead th')]
+                        .map(cell=>cell.textContent).join('|')===${JSON.stringify(workItemHeaders.join('|'))})
+                        .map(table=>[...table.tBodies[0].rows].map(row=>[...row.cells].map(cell=>cell.textContent)));
+                })()`), (name.endsWith('_Detailed.html') ? [4,3,1] : [1,4,3]).map(id=>workItemIds(id).map(workItemRow)),
+                    name+' must retain every captured Work Items table in the existing PR order');
+                assert(text.includes("Work Items") && text.includes("No verified work items from the PR title.")
+                    && !text.includes("Main work item") && !text.includes("Multiple linked work items; no main item is specified."));
+                for (const id of [101,301,302,401,1101,1201,1302])
+                    assert(text.includes('href="https://dev.azure.com/msdata/_workitems/edit/'+id+'"'),
+                        name+" must preserve captured work item link "+id);
+                assert(text.includes("Linked PRs") && text.includes("unverified title candidates are not covered."));
+                assert(!text.includes("Open duration") && linkedHeaders.every(header=>text.includes('>'+header+'</th>'))
+                    && text.includes('>48.50 hours</td>') && text.includes('>N/A (not completed)</td>'),
+                    name+" must show captured completion duration on linked PRs only");
+                for (const id of [101,302,401,1101,1201])
+                    assert(text.includes(`#${id}</a> - Open time: ${workItemDuration(id)}`),
+                        name+" must preserve each linking work item's own captured duration");
+                assert(text.includes("Title numbers not verified (missing or inaccessible): 2."));
+                if (titleWorkItems)
+                    assert(text.includes("Title-derived work item IDs (inferred): 1.")
+                        && text.includes('href="https://dev.azure.com/msdata/_workitems/edit/1"'),
+                        name+" must preserve captured title-derived roots along with their descendants and linked PRs");
+                for (const linked of [...linkedPrs(1),...linkedPrs(3)])
+                    assert(text.includes('href="'+linked.href+'"'), name+" must retain linked PR "+linked.label);
+                if (missingLinkedPrs) {
+                    assert(text.includes(unavailableNotice) && text.includes('Unavailable (HTTP 404: missing or inaccessible)'));
+                    assert(!text.includes('/_git/30000000-0000-0000-0000-000000000002/pullrequest/11'),
+                        name+" must not turn an unavailable reference into a broken PR hyperlink");
+                }
+            }
         }
         assert.deepEqual(await state(), collected, "Exports/tab restores must make no new source calls");
         assert.equal(await evaluate(`window.featureScrollCalls`), collected.runs, "Rerenders, exports and cache restores must not repeat the run-start scroll");
@@ -415,6 +718,34 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
     try {
         const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
         const inspect = async expression => (await cdp("Runtime.evaluate", { expression, returnByValue: true }, sessionId)).result.value;
+        const checkPrIndentation = async () => {
+            assert.deepEqual(await inspect(`(() => {
+                const folds=[...document.querySelectorAll('details')],open=folds.map(node=>node.open);
+                try {
+                    folds.forEach(node=>node.open=true);
+                    return [...document.querySelectorAll('.report-feature-pr-content')].map(content=>{
+                        const heading=content.closest('.report-item-details')?.querySelector(':scope > summary .report-record-heading')
+                            ?? content.previousElementSibling.querySelector('.report-record-heading');
+                        const fields=[...content.querySelectorAll('.report-label')];
+                        return content.getBoundingClientRect().left-heading.getBoundingClientRect().left>=8
+                            && fields.some(field=>field.textContent==='PR ID:')
+                            && fields.some(field=>field.textContent==='Work Items:')
+                            && fields.some(field=>field.textContent==='Linked PRs:')
+                            && fields.every(field=>field.getBoundingClientRect().left>=content.getBoundingClientRect().left)
+                            && !content.querySelector('.report-record-heading,.report-section-heading')
+                            && [...content.querySelectorAll('table')].every(table=>[...table.querySelectorAll('thead th')]
+                                .map(cell=>cell.textContent).join('|')===${JSON.stringify(linkedHeaders.join('|'))}
+                                || [...table.querySelectorAll('thead th')].map(cell=>cell.textContent).join('|')===${JSON.stringify(workItemHeaders.join('|'))})
+                            && [...content.querySelectorAll('tbody tr:last-child > td')].every(cell=>{
+                                const style=getComputedStyle(cell);
+                                return Number.parseFloat(style.borderBottomWidth)>=1 && style.borderBottomStyle==='solid'
+                                    && style.borderBottomColor!=='rgba(0, 0, 0, 0)';
+                            });
+                    });
+                } finally {folds.forEach((node,index)=>node.open=open[index]);}
+            })()`), empty?[]:Array(4).fill(true),
+                "Offline PR fields/evidence must sit inward of their heading, independently of summary tables and folding");
+        };
         const checkPrDividers = async print => {
             assert.deepEqual(await inspect(`(() => {
                 const people=[...document.querySelectorAll('.report-person-details')];
@@ -453,7 +784,7 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
             banner:document.querySelector('.report-section-heading')!==null,
             tableRadius:getComputedStyle(document.querySelector('.report-table-scroll')).borderRadius,
             tableFont:getComputedStyle(document.querySelector('table')).fontSize,
-            columns:[...document.querySelectorAll('table')].filter(table=>!table.closest('.report-context-details'))
+            columns:[...document.querySelectorAll('table')].filter(table=>!table.closest('.report-context-details,.report-feature-pr-content'))
                 .map(table=>table.querySelectorAll('thead th').length),
             records:document.querySelectorAll('.report-record-heading').length,
             overallSummary:[...document.querySelectorAll('h2')].some(heading=>heading.textContent.includes('FEATURE REGISTRY PULL REQUEST SUMMARY (')),
@@ -463,9 +794,23 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
             title: `${view === "Teams" ? "Team " : ""}Feature Registry Pull Request Analysis (2026-07-01 to 2026-07-31)` },
         "PR exports must use the Git reference typography, section banners, compact tables and per-record details");
         assert.deepEqual(await inspect(`[...document.querySelectorAll('.report-record-heading')].map(heading=>heading.textContent)`),
-            empty ? [] : [1, 2, 4, 3].map(id => view === "Teams"
+            empty ? [] : [4, 3, 1, 2].map(id => view === "Teams"
                 ? `🔄 Pull Request: PR ${id} <script>unsafe()</script> | [text]` : `🔄 Pull Request: #${id}`),
             "Teams PR headings must use full encoded titles; Details and Trends retain their numbered headings");
+        assert.equal(await inspect(`[...document.querySelectorAll('.report-label')].some(label=>label.textContent==='Open duration:')`),false,
+            "Detailed reports must remove the primary PR open-duration field");
+        assert.deepEqual(await inspect(`[...document.querySelectorAll('.report-feature-pr-content table tbody tr')]
+            .filter(row=>row.closest('table').querySelectorAll('thead th')[1].textContent==='Source Work Item' && row.cells[4].querySelector('a')).map(row=>{const link=row.cells[4].querySelector('a');return {
+                href:link.href,label:link.textContent,workItems:[...row.cells[1].querySelectorAll('a')].map(a=>a.href),
+                workItemText:row.cells[1].textContent,
+                title:row.cells[0].textContent,status:row.cells[2].textContent,duration:row.cells[3].textContent};})`),
+            empty ? [] : [4,3,1,2].flatMap(id=>linkedPrs(id).map(({href,label,workItems,workItemText,title,status,duration})=>({href,label,workItems,workItemText,title,status,duration}))),
+            "Offline detailed reports must preserve linked PR titles, source-qualified URLs and per-PR work item associations");
+        assert.deepEqual(await inspect(`[...document.querySelectorAll('.report-feature-pr-content table tbody tr')]
+            .filter(row=>!row.cells[4].querySelector('a')).map(row=>({cells:[...row.cells].map(cell=>cell.textContent),
+                links:[...row.querySelectorAll('a')].map(a=>a.href)}))`),
+            missingLinkedPrs?[4,1].map(()=>({cells:unavailableCells,links:['https://dev.azure.com/msdata/_workitems/edit/1201']})):[],
+            "Offline detail evidence must preserve every unavailable reference and its work item association");
         if (view === "Teams") {
             assert.deepEqual(await inspect(`(() => {
                 const context=document.querySelector('.report-context-details');
@@ -493,7 +838,7 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
                 return visible && independent && !context.open;
             })()`), true, "Opening final context must not expand any person or PR");
             assert.deepEqual(await inspect(`[...document.querySelectorAll('.report-pr-title-value')].map(node=>node.textContent)`),
-                empty ? [] : [1, 2, 4, 3].map(id => `PR ${id} <script>unsafe()</script> | [text]`),
+                empty ? [] : [4, 3, 1, 2].map(id => `PR ${id} <script>unsafe()</script> | [text]`),
                 "Teams titles must preserve the actual PR text in inline title fields");
             assert.equal(await inspect(`document.querySelectorAll('pre,code').length`), 0);
             assert.equal(await inspect(`document.querySelector('main').textContent.includes('(Full PR title)')`), false);
@@ -502,7 +847,7 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
                 files:[...item.querySelectorAll('.report-file')].map(file=>file.textContent.trim()),
                 comparison:item.textContent.includes('iteration 3') && item.textContent.includes('compareTo=0'),
                 count:item.textContent.includes('Changed Files (14)')
-            }))`), empty ? [] : [1, 2, 4, 3].map(id => ({
+            }))`), empty ? [] : [4, 3, 1, 2].map(id => ({
                 id,
                 files: [
                     ...Array.from({length: 12}, (_, index) => `📄 /pr-${id}/file_${String(index + 1).padStart(2, "0")}.cs [${index % 2 === 0 ? "add" : "edit"}]`),
@@ -522,18 +867,19 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
                 people:document.querySelectorAll('.report-person-details').length,
                 items:document.querySelectorAll('.report-item-details').length,
                 closed:[...document.querySelectorAll('details')].every(node=>!node.open),
-                global:[...document.querySelectorAll('h2,table')].filter(node=>!node.closest('.report-context-details'))
+                global:[...document.querySelectorAll('h2,table')].filter(node=>!node.closest('.report-context-details,.report-feature-pr-content'))
                     .every(node=>!node.closest('details'))
             })`), { people: 3, items: empty ? 0 : 4, closed: true, global: true });
-            const members = [
+            const rosterMembers = [
                 ["Alice Author", empty ? 0 : 2, 0],
                 ["Bob Closer", 0, empty ? 0 : 2],
                 ["No activity", 0, 0]
             ];
+            const members = empty ? rosterMembers : [rosterMembers[1], rosterMembers[0], rosterMembers[2]];
             assert.deepEqual(await inspect(`[...document.querySelectorAll('.report-person-heading')].map(heading=>heading.textContent)`),
                 members.map(([name, open, completed]) => `👤 ${name} - ${open} open PRs, ${completed} completed PRs`),
                 "Active and zero-PR members must retain names and counts without the Contributor: prefix");
-            assert.deepEqual(await inspect(`[...document.querySelectorAll('table tbody tr')].filter(row=>!row.closest('.report-context-details')).slice(0,-1).map(row=>
+            assert.deepEqual(await inspect(`[...document.querySelectorAll('table tbody tr')].filter(row=>!row.closest('.report-context-details,.report-feature-pr-content')).slice(0,-1).map(row=>
                 [...row.cells].map(cell=>cell.textContent))`),
                 members.map(([name, open, completed]) => [name, "msdata/A365/FeatureRegistry", String(open), String(completed)]),
                 "Repository summary must include every captured team member, including zeros");
@@ -545,7 +891,7 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
                     return {text:heading.textContent,visible:heading.checkVisibility(),
                         inMainList:!!(heading.compareDocumentPosition(summary)&Node.DOCUMENT_POSITION_FOLLOWING)};
                 });
-            })()`), members.map(([name, open, completed]) => ({
+            })()`), rosterMembers.map(([name, open, completed]) => ({
                 text: `👤 ${name} - ${open} open PRs, ${completed} completed PRs`,
                 visible: true, inMainList: true
             })), "Every hierarchy link must land on its own visible person heading before the summary");
@@ -583,8 +929,13 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
             assert.equal(await inspect(`document.querySelectorAll('.report-file').length`), 0, "Details/Trends exports must not gain Teams file lists");
         }
         await checkPrDividers(false);
+        await checkPrIndentation();
+        await cdp("Emulation.setDeviceMetricsOverride", { width:600,height:900,deviceScaleFactor:1,mobile:false }, sessionId);
+        try { await checkPrIndentation(); }
+        finally { await cdp("Emulation.clearDeviceMetricsOverride", {}, sessionId); }
         await cdp("Emulation.setEmulatedMedia", { media: "print" }, sessionId);
         await checkPrDividers(true);
+        await checkPrIndentation();
         assert.deepEqual(await inspect(`({
             scheme:getComputedStyle(document.documentElement).colorScheme,
             background:getComputedStyle(document.body).backgroundColor,
@@ -608,6 +959,13 @@ export async function runFeatureRegistryBrowser({ fixture, url, profile, downloa
             && document.querySelector('.analysis-export-btn')?.dataset.reportReady==='true'
             && document.querySelector('.analysis-export-btn').dataset.reportRun !== '${capturedRun}'`), "fresh PR run");
         assert.equal((await state()).runs, collected.runs + 1);
+        if (missingLinkedPrs) {
+            assert.equal(await evaluate(`document.querySelector('.feature-registry-linked-warning')===null`), true,
+                "A fresh run must retry missing PR metadata and clear the warning when access recovers");
+            await evaluate(`[...document.querySelectorAll('.feature-registry-results .expand-btn')].forEach(button=>button.click())`);
+            await until(() => evaluate(`document.querySelectorAll('.feature-registry-results [data-linked-pr-key]').length===7`), "restored linked PR metadata");
+            assert.equal(await evaluate(`document.querySelectorAll('.feature-registry-results [data-unavailable-linked-pr-key]').length`), 0);
+        }
         if (fixture === "feature-teams") {
             for (const label of ["Work Items", "Git Commits", "Incident Resolutions", "Feature Registry"]) {
                 await clickTab(label);

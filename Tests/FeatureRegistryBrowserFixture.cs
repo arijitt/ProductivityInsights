@@ -29,6 +29,48 @@ internal sealed class FeatureRegistryBrowserFixture(string fixture) : IFeatureRe
         using var handler = FeatureRegistryTests.Http(message =>
         {
             Interlocked.Increment(ref calls);
+            if (fixture == "feature-work-item-durations" && message.RequestUri!.AbsolutePath == "/msdata/_apis/wit/workitems")
+            {
+                var items = AdoReportTestHttp.Query(message, "ids").Split(',').Select(int.Parse)
+                    .Where(id => id >= 100).Select(FeatureRegistryTests.WorkItem).ToArray();
+                foreach (var item in items)
+                {
+                    var fields = (Dictionary<string, object?>)item["fields"]!;
+                    if ((int)item["id"]! == 101)
+                    {
+                        fields["System.CreatedDate"] = FeatureRegistryTests.Start;
+                        fields["System.State"] = "Active";
+                        fields.Remove("Microsoft.VSTS.Common.ClosedDate");
+                    }
+                    if ((int)item["id"]! == 1201) fields.Remove("System.CreatedDate");
+                }
+                return AdoReportTestHttp.Json(new { count = items.Length, value = items });
+            }
+            if (fixture == "feature-title-work-items")
+            {
+                if (message.RequestUri!.AbsolutePath.EndsWith("/pullrequests/1/workitems", StringComparison.Ordinal))
+                    return AdoReportTestHttp.Json(new { count = 0, value = Array.Empty<object>() });
+                if (message.RequestUri.AbsolutePath == "/msdata/_apis/wit/workitems")
+                {
+                    var ids = AdoReportTestHttp.Query(message, "ids").Split(',').Select(int.Parse).ToArray();
+                    var items = ids.Where(id => id >= 100).Select(FeatureRegistryTests.WorkItem).ToList();
+                    if (ids.Contains(1)) items.Add(new() { ["id"] = 1, ["relations"] = new[] { FeatureRegistryTests.WorkItemRelation(101) } });
+                    return AdoReportTestHttp.Json(new { count = items.Count, value = items });
+                }
+            }
+            if (fixture == "feature-linked-prs-unavailable" && runs == 1
+                && message.RequestUri!.AbsolutePath.StartsWith($"/msdata/{FeatureRegistryTests.OtherLinkedProjectId}/", StringComparison.Ordinal))
+                return AdoReportTestHttp.Json(new { }, System.Net.HttpStatusCode.NotFound);
+            if (fixture == "feature-linked-prs-failed" && runs == 1
+                && message.RequestUri!.AbsolutePath.StartsWith($"/msdata/{FeatureRegistryTests.OtherLinkedProjectId}/", StringComparison.Ordinal))
+                return AdoReportTestHttp.Json(new { }, System.Net.HttpStatusCode.Forbidden);
+            if (fixture == "feature-child-items-failed" && runs == 1
+                && message.RequestUri!.AbsolutePath == "/msdata/_apis/wit/workitems"
+                && AdoReportTestHttp.Query(message, "ids").Split(',').Contains("1201"))
+                return AdoReportTestHttp.Json(new { }, System.Net.HttpStatusCode.Forbidden);
+            if (fixture == "feature-work-items-failed" && runs == 1
+                && message.RequestUri!.AbsolutePath.EndsWith("/pullrequests/3/workitems", StringComparison.Ordinal))
+                return AdoReportTestHttp.Json(new { }, System.Net.HttpStatusCode.Forbidden);
             if (fixture == "feature-files-failed" && runs == 1
                 && message.RequestUri!.AbsolutePath.EndsWith("/pullrequests/3/iterations/3/changes", StringComparison.Ordinal))
                 return AdoReportTestHttp.Json(new { }, System.Net.HttpStatusCode.Forbidden);
@@ -41,7 +83,9 @@ internal sealed class FeatureRegistryBrowserFixture(string fixture) : IFeatureRe
             return null;
         });
         using var client = new HttpClient(handler);
-        return await FeatureRegistryTests.Collector(client).CollectAsync(request, fixture == "feature-late" ? default : token);
+        var data = await FeatureRegistryTests.Collector(client).CollectAsync(request, fixture == "feature-late" ? default : token);
+        return fixture == "feature-work-item-durations"
+            ? FeatureRegistryTests.SnapshotForTest(request, data.Open, data.Completed, data.Unattributed) : data;
     }
 
     internal IComponent Component()

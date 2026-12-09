@@ -230,7 +230,7 @@
                 }
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn btn-primary" @onclick="ConfirmAnalysis">Confirm & Run</button>
+                <button type="button" class="btn btn-primary" @onclick="ConfirmAnalysis" disabled="@IsAnalysisRunning">Confirm & Run</button>
             </div>
         </div>
     </div>
@@ -360,7 +360,7 @@
                 </div>
             </div>
         </div>
-        <button class="btn btn-primary mt-3" @onclick="ProcessAnalysis" disabled="@(FeatureRegistryValidationError is not null)">
+        <button class="btn btn-primary mt-3" @onclick="ProcessAnalysis" disabled="@(!CanRunAnalysis || FeatureRegistryValidationError is not null)">
             Run Analysis
         </button>
     };
@@ -369,6 +369,10 @@
     {
         if (featureRegistryRequest is not { } request) return;
         <div class="feature-registry-results" style="margin-top: 2.5rem;">
+            @if (featureRegistrySnapshot is { } snapshot && ProductivityInsights.Services.FeatureRegistry.FeatureRegistryLinkedPullRequestFormatting.HasUnavailable(snapshot))
+            {
+                <div class="alert alert-warning feature-registry-linked-warning" role="alert">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryLinkedPullRequestFormatting.UnavailableNotice</div>
+            }
             <div class="table-responsive">
                 <table class="table table-bordered table-sm mb-0 analysis-summary-table">
                     <colgroup>
@@ -463,6 +467,7 @@
     private RenderFragment RenderFeatureRegistryPullRequests(string title,
         IReadOnlyList<ProductivityInsights.Models.FeatureRegistry.FeatureRegistryPullRequest> records) => __builder =>
     {
+        const string linkedCellStyle = "padding: 0.5rem 1rem !important; text-align: left; vertical-align: top;";
         <h6 class="fw-bold">@title (@records.Count)</h6>
         @if (records.Count == 0)
         {
@@ -473,14 +478,116 @@
             var pr = records[index];
             <div class="commit-entry" data-pr-key="@pr.EntityKey" @key="pr.EntityKey">
                 <div class="commit-header">🔄 <strong>Pull Request:</strong> <span class="commit-hash">#@pr.Id</span></div>
-                <div class="commit-info">💬 <strong>Title:</strong> <a href="@pr.Url" target="_blank" rel="noopener noreferrer">@pr.Title</a></div>
-                <div class="commit-info">📊 <strong>Status:</strong> @pr.Status @(pr.IsDraft ? "(draft)" : "")</div>
-                <div class="commit-info">👤 <strong>Author:</strong> @pr.Author.DisplayName</div>
-                <div class="commit-info">📁 <strong>Source branch:</strong> @pr.SourceBranch</div>
-                <div class="commit-info">📁 <strong>Target branch:</strong> @pr.TargetBranch</div>
-                <div class="commit-info">📅 <strong>Created (UTC):</strong> @FeatureRegistryDate(pr.CreatedAt)</div>
-                <div class="commit-info">✍️ <strong>Completed by:</strong> @(pr.CompletedBy?.DisplayName ?? "-")</div>
-                <div class="commit-info">📅 <strong>Completed (UTC):</strong> @FeatureRegistryDate(pr.CompletedAt)</div>
+                <div class="feature-registry-pr-metadata" style="margin-inline-start: 1.5rem; min-width: 0; overflow-wrap: anywhere;">
+                    <div class="commit-info feature-registry-pr-title">💬 <strong>Title:</strong> <a href="@pr.Url" target="_blank" rel="noopener noreferrer">@pr.Title</a></div>
+                    <div class="commit-info feature-registry-work-items">
+                        📋 <strong>Work Items:</strong><text> </text>
+                        @if (ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.Notice(pr.WorkItemIds, pr.WorkItemDescendantsCaptured, pr.TitleWorkItemLookup) is { } notice)
+                        {
+                            <span class="feature-registry-work-item-notice">@notice </span>
+                        }
+                        @if (pr.WorkItemIds is { IsEmpty: false } workItemIds)
+                        {
+                            <div class="table-responsive feature-registry-work-item-table-frame" style="border: 2px solid #fff; border-radius: 12px;">
+                                <table class="table table-bordered table-sm mb-0 feature-registry-work-item-table" aria-label="Work Items">
+                                    <thead><tr>
+                                        <th scope="col" style="width: 35%; @linkedCellStyle">Title</th>
+                                        <th scope="col" style="@linkedCellStyle" title="UTC creation time">Opened on</th>
+                                        <th scope="col" style="@linkedCellStyle" title="UTC recorded closure time">Closed on</th>
+                                        <th scope="col" style="@linkedCellStyle" title="@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.OpenDurationExplanation">Duration</th>
+                                        <th scope="col" style="@linkedCellStyle">Link</th>
+                                    </tr></thead>
+                                    <tbody>
+                                        @foreach (var workItemId in workItemIds)
+                                        {
+                                            var item = pr.WorkItemDetails?.GetValueOrDefault(workItemId);
+                                            <tr data-work-item-id="@workItemId">
+                                                <td style="@linkedCellStyle"><span style="white-space: pre-wrap;">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.Title(item)</span></td>
+                                                <td style="@linkedCellStyle">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.OpenedOn(item?.Timing)</td>
+                                                <td style="@linkedCellStyle">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.ClosedOn(item?.Timing)</td>
+                                                <td style="@linkedCellStyle">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.OpenDuration(item?.Timing, featureRegistrySnapshot?.FinishedAt)</td>
+                                                <td style="@linkedCellStyle"><a href="@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.Url(workItemId)" target="_blank" rel="noopener noreferrer">#@workItemId</a></td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                        @if (ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.TitleNotice(pr.TitleWorkItemLookup) is { } titleNotice)
+                        {
+                            <text> </text><span class="feature-registry-title-work-items">@titleNotice</span>
+                        }
+                    </div>
+                    <div class="commit-info feature-registry-linked-prs">
+                        <div>🔗 <strong>Linked PRs:</strong></div>
+                        @if (ProductivityInsights.Services.FeatureRegistry.FeatureRegistryLinkedPullRequestFormatting.Notice(pr.LinkedPullRequests, pr.TitleWorkItemLookup, pr.UnavailableLinkedPullRequests.Length) is { } linkedNotice)
+                        {
+                            <span class="feature-registry-linked-notice">@linkedNotice</span>
+                        }
+                        @if (pr.LinkedPullRequests is { IsEmpty: false } || !pr.UnavailableLinkedPullRequests.IsEmpty)
+                        {
+                            <div class="table-responsive feature-registry-linked-table-frame" style="border: 2px solid #fff; border-radius: 12px;">
+                                <table class="table table-bordered table-sm mb-0 feature-registry-linked-table" aria-label="Linked PRs">
+                                    <thead><tr>
+                                        <th scope="col" style="width: 35%; @linkedCellStyle">Title</th>
+                                        <th scope="col" style="@linkedCellStyle">Source Work Item</th>
+                                        <th scope="col" style="@linkedCellStyle">Status</th>
+                                        <th scope="col" style="@linkedCellStyle" title="@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryLinkedPullRequestFormatting.CompletionDurationExplanation">Duration</th>
+                                        <th scope="col" style="@linkedCellStyle">Link</th>
+                                    </tr></thead>
+                                    <tbody>
+                                        @if (pr.LinkedPullRequests is { } linkedPrs)
+                                        {
+                                            @foreach (var linked in linkedPrs)
+                                            {
+                                                <tr data-linked-pr-key="@linked.EntityKey">
+                                                    <td style="@linkedCellStyle"><span style="white-space: pre-wrap;">@linked.Title</span></td>
+                                                    <td style="@linkedCellStyle">
+                                                        @for (var linkedItemIndex = 0; linkedItemIndex < linked.WorkItemIds.Length; linkedItemIndex++)
+                                                        {
+                                                            var linkedItemId = linked.WorkItemIds[linkedItemIndex];
+                                                            if (linkedItemIndex != 0) { <text>, </text> }
+                                                            <a href="@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.Url(linkedItemId)" target="_blank" rel="noopener noreferrer">#@linkedItemId</a>
+                                                            <text> - Open time: </text><span class="feature-registry-work-item-duration" title="@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.OpenDurationExplanation">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.OpenDuration(linked.WorkItemTimings?.GetValueOrDefault(linkedItemId), featureRegistrySnapshot?.FinishedAt)</span>
+                                                        }
+                                                    </td>
+                                                    <td style="@linkedCellStyle">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryLinkedPullRequestFormatting.Status(linked)</td>
+                                                    <td class="feature-registry-linked-duration" style="@linkedCellStyle">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryLinkedPullRequestFormatting.CompletionDuration(linked)</td>
+                                                    <td style="@linkedCellStyle"><a href="@linked.Url" target="_blank" rel="noopener noreferrer">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryLinkedPullRequestFormatting.Label(linked)</a></td>
+                                                </tr>
+                                            }
+                                        }
+                                        @foreach (var linked in pr.UnavailableLinkedPullRequests)
+                                        {
+                                            <tr data-unavailable-linked-pr-key="@linked.EntityKey">
+                                                <td style="@linkedCellStyle">Unavailable</td>
+                                                <td style="@linkedCellStyle">
+                                                    @for (var linkedItemIndex = 0; linkedItemIndex < linked.WorkItemIds.Length; linkedItemIndex++)
+                                                    {
+                                                        var linkedItemId = linked.WorkItemIds[linkedItemIndex];
+                                                        if (linkedItemIndex != 0) { <text>, </text> }
+                                                        <a href="@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.Url(linkedItemId)" target="_blank" rel="noopener noreferrer">#@linkedItemId</a>
+                                                        <text> - Open time: </text><span class="feature-registry-work-item-duration" title="@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.OpenDurationExplanation">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryWorkItemFormatting.OpenDuration(linked.WorkItemTimings?.GetValueOrDefault(linkedItemId), featureRegistrySnapshot?.FinishedAt)</span>
+                                                    }
+                                                </td>
+                                                <td style="@linkedCellStyle">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryLinkedPullRequestFormatting.Status(linked)</td>
+                                                <td style="@linkedCellStyle">Unavailable</td>
+                                                <td style="@linkedCellStyle">@ProductivityInsights.Services.FeatureRegistry.FeatureRegistryLinkedPullRequestFormatting.Reference(linked)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </div>
+                    <div class="commit-info">📊 <strong>Status:</strong> @pr.Status @(pr.IsDraft ? "(draft)" : "")</div>
+                    <div class="commit-info">👤 <strong>Author:</strong> @pr.Author.DisplayName</div>
+                    <div class="commit-info">📁 <strong>Source branch:</strong> @pr.SourceBranch</div>
+                    <div class="commit-info">📁 <strong>Target branch:</strong> @pr.TargetBranch</div>
+                    <div class="commit-info">📅 <strong>Created (UTC):</strong> @FeatureRegistryDate(pr.CreatedAt)</div>
+                    <div class="commit-info">✍️ <strong>Completed by:</strong> @(pr.CompletedBy?.DisplayName ?? "-")</div>
+                    <div class="commit-info">📅 <strong>Completed (UTC):</strong> @FeatureRegistryDate(pr.CompletedAt)</div>
+                </div>
             </div>
             @if (index < records.Count - 1)
             {
@@ -686,7 +793,7 @@
     private static string GetCacheKey(string option, string view) => $"{view}:{option}";
 
     private bool CanRunAnalysis =>
-        HasSelectedSources && (selectedView != "teams" || (selectedManager != null && orgTreeRoot != null));
+        !IsAnalysisRunning && HasSelectedSources && (selectedView != "teams" || (selectedManager != null && orgTreeRoot != null));
 
     private bool IsIncidentResolutionsSelected => selectedOption == "incidentManagement";
 
@@ -1148,11 +1255,11 @@
         var mainBranchRepos = new[] { "workload-sparkcore", "workload-lakehouse", "workload-genericcomputemanager",
                                       "workload-vpaas", "fabric-libraries", "fabric-spark-load-testing-suite",
                                       "SparkRuntimeTSGs", "nebula", "impulse", "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc",
-                                      "AIAgents", "SynapseES-Ev2", "OneInfra-Envy" };
+                                      "AIAgents", "SynapseES-Ev2", "OneInfra-Envy", "CosmosAnalytics", "ArcadiaSparkPROD" };
 
         // Repositories that use "master" branch
         var masterBranchRepos = new[] { "FeatureManagement", "aspaas", "wildfire-livy",
-                                        "BBC-VHD", "BBC-Probes", "marlin", "HDInsight-Hilo" };
+                                        "BBC-VHD", "BBC-Probes", "marlin", "HDInsight-Hilo", "A365_RP", "BBC-Billing" };
 
         if (gitRepository == "wildfire-delta")
         {
@@ -1218,11 +1325,11 @@
         var mainBranchRepos = new[] { "workload-sparkcore", "workload-lakehouse", "workload-genericcomputemanager", 
                                       "workload-vpaas", "fabric-libraries", "fabric-spark-load-testing-suite", 
                                       "SparkRuntimeTSGs", "nebula", "impulse", "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc",
-                                      "AIAgents", "SynapseES-Ev2", "OneInfra-Envy" };
+                                      "AIAgents", "SynapseES-Ev2", "OneInfra-Envy", "CosmosAnalytics", "ArcadiaSparkPROD" };
         
         // Repositories that use "master" branch
         var masterBranchRepos = new[] { "FeatureManagement", "aspaas", "wildfire-livy", 
-                                        "BBC-VHD", "BBC-Probes", "marlin", "HDInsight-Hilo" };
+                                        "BBC-VHD", "BBC-Probes", "marlin", "HDInsight-Hilo", "A365_RP", "BBC-Billing" };
         
         // wildfire-delta defaults to release/3.2 branch
         if (selectedGitRepository == "wildfire-delta")
@@ -1265,14 +1372,14 @@
         var mainBranchRepos = new[] { "workload-sparkcore", "workload-lakehouse", "workload-genericcomputemanager", 
                                       "workload-vpaas", "fabric-libraries", "fabric-spark-load-testing-suite", 
                                       "SparkRuntimeTSGs", "nebula", "impulse", "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc",
-                                      "AIAgents", "SynapseES-Ev2", "OneInfra-Envy" };
+                                      "AIAgents", "SynapseES-Ev2", "OneInfra-Envy", "CosmosAnalytics", "ArcadiaSparkPROD" };
         return mainBranchRepos.Contains(selectedGitRepository);
     }
 
     private bool IsMasterBranchApplicable()
     {
         var masterBranchRepos = new[] { "FeatureManagement", "aspaas", "wildfire-livy", 
-                                        "BBC-VHD", "BBC-Probes", "marlin", "HDInsight-Hilo" };
+                                        "BBC-VHD", "BBC-Probes", "marlin", "HDInsight-Hilo", "A365_RP", "BBC-Billing" };
         return masterBranchRepos.Contains(selectedGitRepository);
     }
 
@@ -1336,6 +1443,7 @@
 
     private async Task ProcessAnalysis()
     {
+        if (IsAnalysisRunning) return;
         if (IsFeatureRegistrySelected)
         {
             await ShowFeatureRegistryConfirmationAsync();
@@ -1536,6 +1644,12 @@
 
     private void CloseAnalysisResults()
     {
+        if (IsAnalysisRunning)
+        {
+            analysisOperationVersion++;
+            incidentManagementCancellation?.Cancel();
+            isLoadingResults = false;
+        }
         if (CloseFeatureRegistryResults()) return;
         HideReportExportContext(!string.IsNullOrEmpty(analysisResultHtml) && (contributors.Any() || UsesSourceSelection && displayedSelectionResult is not null));
         // Cache current results before clearing
@@ -1558,6 +1672,7 @@
 
     private async Task ConfirmAnalysis()
     {
+        if (IsAnalysisRunning) return;
         if (UsesSourceSelection)
         {
             await ConfirmSourceSelectionAsync();
@@ -1568,7 +1683,9 @@
             await ConfirmFeatureRegistryAnalysisAsync();
             return;
         }
+        var confirmationVersion = analysisOperationVersion;
         await JSRuntime.InvokeVoidAsync("hideModal", "analysisModal");
+        if (IsAnalysisRunning || !IsCurrentAnalysis(confirmationVersion)) return;
         var analysisOption = selectedOption;
         var operationVersion = ++analysisOperationVersion;
         BeginReportExportContext(operationVersion);
@@ -1617,7 +1734,7 @@
             {
                 try
                 {
-                    if (SupersededByFeatureRegistry(operationVersion)) return;
+                    if (!IsCurrentAnalysis(operationVersion)) return;
                     if (selectedView == "trends")
                     {
                         CommitQueryOptions commitQueryOptions = GetCommitQueryOptions();
@@ -1721,7 +1838,7 @@
             {
                 try
                 {
-                    if (SupersededByFeatureRegistry(operationVersion)) return;
+                    if (!IsCurrentAnalysis(operationVersion)) return;
                     var results = await GetWorkItemCollection();
                     await PublishOrdinaryAnalysisAsync(operationVersion, () =>
                     {
@@ -3929,7 +4046,11 @@
         ("msdata", "A365", new[]
         {
             "BBC-VHD", "BBC-Probes", "BBC", "SparkRuntimeTSGs", "marlin", "nebula", "impulse",
-            "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc", "AIAgents", "SynapseES-Ev2", "OneInfra-Envy"
+            "spark-driver-adonet", "spark-driver-jdbc", "spark-driver-odbc", "AIAgents", "SynapseES-Ev2", "OneInfra-Envy", "A365_RP", "BBC-Billing", "ArcadiaSparkPROD"
+        }),
+        ("msdata", "Cosmos", new[]
+        {
+            "CosmosAnalytics"
         }),
         ("msdata", "HDInsight", new[]
         {

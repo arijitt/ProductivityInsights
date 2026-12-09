@@ -144,6 +144,16 @@ public static class HtmlDetailedReportWriter
                     :is(.report-person-details,.report-item-details,.report-queue-details,.report-owner-details) > summary::before { display:none; }
                 }
                 """);
+        if (document.Snapshot.FeatureRegistry is not null)
+            output.Append("""
+
+                .report-feature-pr-content { margin-inline-start:24px; min-width:0; }
+                .report-feature-pr-content table { table-layout:fixed; overflow-wrap:anywhere; }
+                .report-feature-pr-content th:first-child { width:35%; }
+                .report-feature-pr-content tbody tr:last-child td { border-bottom:1px solid var(--border); }
+                .report-item-content > .report-feature-pr-content { margin-inline-start:48px; }
+                @media (max-width:700px) { .report-feature-pr-content { margin-inline-start:16px; } .report-item-content > .report-feature-pr-content { margin-inline-start:32px; } }
+                """);
         if (document.Snapshot.Request is { IsTeams: true, Analysis: "gitCommits" })
             output.Append("""
 

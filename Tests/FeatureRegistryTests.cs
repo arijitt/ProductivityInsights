@@ -20,6 +20,10 @@ namespace ProductivityInsights.ReportTests;
 public static class FeatureRegistryTests
 {
     internal const string RepositoryId = "10000000-0000-0000-0000-000000000001";
+    internal const string LinkedProjectId = "20000000-0000-0000-0000-000000000001";
+    internal const string OtherLinkedProjectId = "20000000-0000-0000-0000-000000000002";
+    internal const string LinkedRepositoryId = "30000000-0000-0000-0000-000000000001";
+    internal const string OtherLinkedRepositoryId = "30000000-0000-0000-0000-000000000002";
     internal static readonly ReportIdentity Alice = new("Alice Author", "alice@example.test", "alice");
     internal static readonly ReportIdentity Bob = new("Bob Closer", "bob@example.test", "bob");
     internal static readonly DateTimeOffset Start = new(2026, 7, 1, 0, 0, 0, TimeSpan.Zero);
@@ -55,10 +59,26 @@ public static class FeatureRegistryTests
     {
         Require(message.Method == HttpMethod.Get, "Feature Registry must make GET requests only.");
         var uri = message.RequestUri!;
-        Require(uri.Host == "dev.azure.com" && uri.AbsolutePath.StartsWith("/msdata/A365/_apis/git/repositories/", StringComparison.Ordinal),
+        Require(uri.Host == "dev.azure.com" && (uri.AbsolutePath.StartsWith("/msdata/A365/_apis/git/repositories/", StringComparison.Ordinal)
+            || uri.AbsolutePath.StartsWith($"/msdata/{LinkedProjectId}/_apis/git/repositories/", StringComparison.Ordinal)
+            || uri.AbsolutePath.StartsWith($"/msdata/{OtherLinkedProjectId}/_apis/git/repositories/", StringComparison.Ordinal)
+            || uri.AbsolutePath.StartsWith("/msdata/_apis/git/repositories/", StringComparison.Ordinal)
+            || uri.AbsolutePath == "/msdata/_apis/wit/workitems"),
             "Unexpected source.");
         var response = custom?.Invoke(message);
         if (response is not null) return Task.FromResult(response);
+        if (uri.AbsolutePath.StartsWith($"/msdata/{LinkedProjectId}/", StringComparison.Ordinal)
+            || uri.AbsolutePath.StartsWith($"/msdata/{OtherLinkedProjectId}/", StringComparison.Ordinal)
+            || uri.AbsolutePath.StartsWith("/msdata/_apis/git/repositories/", StringComparison.Ordinal))
+        {
+            var parts = uri.AbsolutePath.Split('/');
+            Require(parts.Length is 8 or 9 && parts[^2] == "pullrequests"
+                && AdoReportTestHttp.Query(message, "includeCommits") == "false"
+                && AdoReportTestHttp.Query(message, "includeWorkItemRefs") == "false",
+                "Linked PR reads must fetch only metadata, without recursive PR/work item or commit collection.");
+            var project = parts.Length == 9 ? parts[2] : parts[^3] == LinkedRepositoryId ? LinkedProjectId : OtherLinkedProjectId;
+            return Task.FromResult(AdoReportTestHttp.Json(LinkedPr(project, parts[^3], int.Parse(parts[^1]))));
+        }
         if (uri.AbsolutePath.EndsWith("/FeatureRegistry", StringComparison.Ordinal))
             return Task.FromResult(AdoReportTestHttp.Json(new { id = RepositoryId, name = "FeatureRegistry", project = new { name = "A365" } }));
         if (uri.AbsolutePath.EndsWith("/pullrequests", StringComparison.Ordinal))
@@ -80,6 +100,24 @@ public static class FeatureRegistryTests
         }
         if (uri.AbsolutePath.EndsWith("/pullrequests/7", StringComparison.Ordinal))
             return Task.FromResult(AdoReportTestHttp.Json(Pr(7, "abandoned")));
+        if (uri.AbsolutePath == "/msdata/_apis/wit/workitems")
+        {
+            var ids = AdoReportTestHttp.Query(message, "ids").Split(',').Select(int.Parse).ToArray();
+            Require(ids.Length is > 0 and <= 200 && ids.Distinct().Count() == ids.Length
+                && AdoReportTestHttp.Query(message, "$expand") == "relations"
+                && AdoReportTestHttp.Query(message, "errorPolicy") is "Fail" or "Omit",
+                "Work item queries must be bounded and relation-expanded with an explicit error policy.");
+            var items = ids.Where(id => id >= 100).Select(WorkItem).ToArray();
+            return Task.FromResult(AdoReportTestHttp.Json(new { count = items.Length, value = items }));
+        }
+        if (uri.AbsolutePath.EndsWith("/workitems", StringComparison.Ordinal))
+        {
+            var parts = uri.AbsolutePath.Split('/');
+            var prId = int.Parse(parts[Array.IndexOf(parts, "pullrequests") + 1]);
+            int[] ids = prId switch { 2 => [], 3 => [302, 301, 302], _ => [100 * prId + 1] };
+            var values = ids.Select(id => new { id = id.ToString(System.Globalization.CultureInfo.InvariantCulture), url = "https://untrusted.example/not-a-work-item" }).ToArray();
+            return Task.FromResult(AdoReportTestHttp.Json(new { count = values.Length, value = values }));
+        }
         if (uri.AbsolutePath.EndsWith("/iterations", StringComparison.Ordinal))
         {
             Require(AdoReportTestHttp.Query(message, "includeCommits") == "false", "Iteration lookup must not enumerate commits.");
@@ -101,6 +139,57 @@ public static class FeatureRegistryTests
         }
         throw new InvalidOperationException("Unexpected API, including prohibited commit or file-content calls: " + uri.AbsolutePath);
     });
+
+    internal static Dictionary<string, object?> WorkItem(int id)
+    {
+        object[] relations = id switch
+        {
+            101 => [WorkItemRelation(1101), WorkItemRelation(1101), PrRelation(11), PrRelation(11, encoded: false)],
+            301 => [WorkItemRelation(302, url: "https://msdata.visualstudio.com/DefaultCollection/_apis/wit/workItems/302")],
+            302 => [WorkItemRelation(1302, url: "https://dev.azure.com/msdata/HDInsight/_apis/wit/workItems/1302"), PrRelation(13)],
+            401 => [WorkItemRelation(101), PrRelation(12)],
+            1101 => [WorkItemRelation(1201), WorkItemRelation(101, "System.LinkTypes.Hierarchy-Reverse"),
+                WorkItemRelation(999, "System.LinkTypes.Related"), WorkItemRelation(0, "Hyperlink", "https://untrusted.example"), PrRelation(11), PrRelation(12)],
+            1201 => [PrRelation(11, other: true)],
+            1302 => [new { rel = "ArtifactLink", url = "vstfs:///Git/Commit/unrelated", attributes = new { name = "Fixed in Commit" } }],
+            _ => []
+        };
+        var result = new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["fields"] = new Dictionary<string, object?>
+            {
+                ["System.Title"] = $"Work item {id} <script>unsafe()</script> | [text]",
+                ["System.CreatedDate"] = Start.AddHours(-id),
+                ["Microsoft.VSTS.Common.ClosedDate"] = Start.AddMinutes(30),
+                ["System.State"] = "Closed"
+            }
+        };
+        if (relations.Length != 0) result["relations"] = relations;
+        return result;
+    }
+
+    internal static object WorkItemRelation(int id, string type = "System.LinkTypes.Hierarchy-Forward", string? url = null) =>
+        new { rel = type, url = url ?? $"https://dev.azure.com/msdata/_apis/wit/workItems/{id}" };
+
+    internal static object PrRelation(int id, bool other = false, bool encoded = true) => new
+    {
+        rel = "ArtifactLink",
+        url = "vstfs:///Git/PullRequestId/" + string.Join(encoded ? "%2f" : "/",
+            other ? OtherLinkedProjectId : LinkedProjectId, other ? OtherLinkedRepositoryId : LinkedRepositoryId, id.ToString()),
+        attributes = new { name = "Pull Request" }
+    };
+
+    internal static Dictionary<string, object?> LinkedPr(string project, string repository, int id) => new()
+    {
+        ["pullRequestId"] = id, ["title"] = $"Linked PR {id} <script>unsafe()</script> | [text]",
+        ["status"] = id == 13 ? "abandoned" : id == 11 && project == LinkedProjectId ? "active" : "completed",
+        ["isDraft"] = id == 11 && project == LinkedProjectId,
+        ["creationDate"] = Start.AddYears(-1).AddDays(-2).AddMinutes(-30),
+        ["closedDate"] = Start.AddYears(-1), ["url"] = "https://untrusted.example/pr",
+        ["repository"] = new { id = repository, name = repository == LinkedRepositoryId ? "Engine" : "Worker",
+            project = new { id = project, name = project == LinkedProjectId ? "A365" : "HDInsight" } }
+    };
 
     internal static Dictionary<string, object?>[] FileEntries(int prId) =>
     [
@@ -126,6 +215,7 @@ public static class FeatureRegistryTests
         await IsolatedState();
         ConfirmationMarkup();
         await ContributorRows();
+        await ContributorOrdering();
         await DetailedReportFormat();
         await SummaryReportFormat();
         await ResultScrolling();
@@ -271,20 +361,32 @@ public static class FeatureRegistryTests
             if (view != "teams")
                 Require(personHeadings.Select(element => element.Value).SequenceEqual(new[]
                 {
-                    "\U0001F464 Contributor: Alice Author - 2 open PRs, 0 completed PRs",
-                    "\U0001F464 Contributor: Bob Closer - 0 open PRs, 2 completed PRs"
-                }), "Details and Trends must retain their existing contributor headers.");
+                    "\U0001F464 Contributor: Bob Closer - 0 open PRs, 2 completed PRs",
+                    "\U0001F464 Contributor: Alice Author - 2 open PRs, 0 completed PRs"
+                }), "Details and Trends must retain contributor headers in completion-first order.");
             var records = main.Descendants("h4").Where(element => Class(element, "report-record-heading")).ToArray();
+            var contents = main.Descendants("div").Where(element => Class(element, "report-feature-pr-content")).ToArray();
+            Require(contents.Length == records.Length && contents.All(content =>
+                content.Descendants("span").Count(label => Class(label, "report-label") && label.Value == "PR ID:") == 1
+                && content.Descendants("span").Any(label => Class(label, "report-label") && label.Value == "Work Items:")
+                && content.Descendants("span").Any(label => Class(label, "report-label") && label.Value == "Linked PRs:")
+                && content.Descendants("table").All(table => table.Element("thead")!.Descendants("th").Select(cell => cell.Value)
+                    .SequenceEqual(["Title", "Source Work Item", "Status", "Duration", "Link"])
+                    || table.Element("thead")!.Descendants("th").Select(cell => cell.Value)
+                        .SequenceEqual(["Title", "Opened on", "Closed on", "Duration", "Link"]))
+                && !content.Descendants().Any(element => Class(element, "report-record-heading")))
+                && records.All(heading => !heading.Ancestors("div").Any(element => Class(element, "report-feature-pr-content"))),
+                "Each PR must have an independently indented content section containing its fields/evidence, not its heading or repository summaries.");
             if (view == "teams")
-                CheckTeamPrRecords(main, data.Open.Concat(data.Completed));
+                CheckTeamPrRecords(main, data.Completed.Concat(data.Open));
             else
                 Require(records.Select(element => element.Value).SequenceEqual(new[]
-                    { "\U0001F504 Pull Request: #1", "\U0001F504 Pull Request: #2", "\U0001F504 Pull Request: #4", "\U0001F504 Pull Request: #3" }),
-                    "Details and Trends must retain their original numbered PR headings and ordering.");
+                    { "\U0001F504 Pull Request: #4", "\U0001F504 Pull Request: #3", "\U0001F504 Pull Request: #1", "\U0001F504 Pull Request: #2" }),
+                    "Details and Trends must retain numbered PR headings and within-contributor ordering.");
             var titles = view == "teams"
                 ? main.Descendants("span").Where(element => Class(element, "report-pr-title-value")).Select(element => element.Value)
                 : main.Descendants("code").Select(element => element.Value.TrimEnd('\n'));
-            Require(titles.SequenceEqual(data.Open.Concat(data.Completed).Select(pr => pr.Title))
+            Require(titles.SequenceEqual(data.Completed.Concat(data.Open).Select(pr => pr.Title))
                 && !main.Descendants("script").Any(), "Full PR titles must remain encoded, not parsed as markup.");
             if (view == "teams")
                 Require(!html.Contains("(Full PR title)") && !main.Descendants("pre").Any()
@@ -296,7 +398,8 @@ public static class FeatureRegistryTests
             foreach (var label in new[] { "Author:", "Status:", "Title:", "Source branch:", "Target branch:", "Created:", "Completed by:", "Completed:", "PR ID:" })
                 Require(labels.Count(value => value == label) == 4, "Missing icon-led PR field label: " + label);
             var tables = main.Descendants("table").Where(table =>
-                !table.Ancestors("details").Any(element => Class(element, "report-context-details"))).ToArray();
+                !table.Ancestors("details").Any(element => Class(element, "report-context-details"))
+                && !table.Ancestors("div").Any(element => Class(element, "report-feature-pr-content"))).ToArray();
             Require(tables.Length == 1 && tables.All(table => table.Element("thead")!.Descendants("th").Count() == 4),
                 "PR content outside captured context must retain only the compact repository summary table.");
             Require(tables.All(table => table.Element("tbody")!.Elements("tr").Last().Elements("td")
@@ -363,7 +466,7 @@ public static class FeatureRegistryTests
             baseline.Open.Select(pr => pr with { Title = "Shared <title> & [link](javascript:bad)" }).ToImmutableArray(),
             baseline.Completed.Select(pr => pr with { Title = "Shared <title> & [link](javascript:bad)" }).ToImmutableArray(), []);
         CheckTeamPrRecords(Main(HtmlDetailedReportWriter.Write(Wrap(duplicateTitles))),
-            duplicateTitles.Open.Concat(duplicateTitles.Completed));
+            duplicateTitles.Completed.Concat(duplicateTitles.Open));
         var encodedRequest = Request("teams") with
         {
             Roster = Request("teams").Roster.SetItem(2, new("No <PR> & member", "zero@example.test", "zero", "zero@example.test"))
@@ -439,7 +542,8 @@ public static class FeatureRegistryTests
             var summary = main.Elements("h2").Single(element => element.Value.Contains("SUMMARY BY REPOSITORY"));
             var beforeSummary = main.Elements().TakeWhile(element => element != summary).SelectMany(element => element.DescendantsAndSelf()).ToHashSet();
             var rows = main.Descendants("tbody").Single(table =>
-                !table.Ancestors("details").Any(element => Class(element, "report-context-details"))).Elements("tr").ToArray();
+                !table.Ancestors("details").Any(element => Class(element, "report-context-details"))
+                && !table.Ancestors("div").Any(element => Class(element, "report-feature-pr-content"))).Elements("tr").ToArray();
             Require(headings.Length == data.Request.Roster.Length && rows.Length == headings.Length + 1
                 && links.Length == headings.Length && links.Select(link => link.Attribute("href")!.Value).Distinct().Count() == headings.Length,
                 "Every captured member needs exactly one person section, summary row and identity-qualified roster destination.");
@@ -509,7 +613,7 @@ public static class FeatureRegistryTests
             && context.Value.Contains("Run Analysis snapshot") && context.Value.Contains("Collection started")
             && context.Value.Contains("all target branches") && context.Value.Contains(data.Request.RunId.ToString())
             && context.Value.Contains("closedBy")
-            && context.Descendants("table").Count() == 2
+            && context.Descendants("table").Count(table => (string?)table.Attribute("class") is not ("feature-registry-linked-table" or "feature-registry-work-item-table")) == 2
             && context.Descendants("a").Select(element => (string?)element.Attribute("href"))
                 .Contains("./Feature_Registry_Detailed.html"),
             "Existing PR records, all-branch scope, attribution and snapshot context must remain available below compact summaries.");
@@ -574,10 +678,10 @@ public static class FeatureRegistryTests
         {
             var data = await Collector(client).CollectAsync(Request(view), default);
             var rows = Rows(data);
-            Require(rows.Length == 2 && rows[0].Name == Alice.Name && rows[1].Name == Bob.Name,
-                "PR results must provide contributor summaries in every view.");
-            Require(rows[0].Open.SequenceEqual([1, 2]) && rows[0].Completed.Length == 0
-                && rows[1].Open.Length == 0 && rows[1].Completed.SequenceEqual([4, 3]),
+            Require(rows.Length == 2 && rows[0].Name == Bob.Name && rows[1].Name == Alice.Name,
+                "PR results must provide completion-first contributor summaries in every view.");
+            Require(rows[0].Open.Length == 0 && rows[0].Completed.SequenceEqual([4, 3])
+                && rows[1].Open.SequenceEqual([1, 2]) && rows[1].Completed.Length == 0,
                 "Contributor details must preserve PR order and author/completion-actor attribution.");
             var rowKeys = rows.Select(row => row.Key).ToArray();
             Call(component, "ToggleFeatureRegistryRow", rowKeys[0]);
@@ -620,7 +724,73 @@ public static class FeatureRegistryTests
         static object Value(object row, string property) => row.GetType().GetProperty(property)!.GetValue(row)!;
     }
 
-    private static FeatureRegistrySnapshot SnapshotForTest(ReportRequest request, ImmutableArray<FeatureRegistryPullRequest> open,
+    private static async Task ContributorOrdering()
+    {
+        using var handler = Http();
+        using var client = new HttpClient(handler);
+        var baseline = await Collector(client).CollectAsync(Request(), default);
+        (ReportIdentity Identity, int Open, int Completed)[] contributors =
+        [
+            (Alice, 4, 0), (Bob, 1, 1),
+            (new("Zoe Closer", "zoe@example.test", "zoe"), 0, 2),
+            (new("Aaron Tie", "aaron@example.test", "aaron"), 1, 1),
+            (new("Yara Open", "yara@example.test", "yara"), 2, 1)
+        ];
+        string[] expected = ["Zoe Closer", "Yara Open", "Aaron Tie", "Bob Closer", "Alice Author"];
+        var nextId = 100;
+        var open = contributors.SelectMany(row => Enumerable.Range(0, row.Open)
+            .Select(_ => PrFor(baseline.Open[0]) with { Author = row.Identity })).ToImmutableArray();
+        var completed = contributors.SelectMany(row => Enumerable.Range(0, row.Completed)
+            .Select(_ => PrFor(baseline.Completed[0]) with { CompletedBy = row.Identity })).ToImmutableArray();
+        var unavailable = Enumerable.Range(0, 3).Select(_ => PrFor(baseline.Completed[0]) with { CompletedBy = null }).ToImmutableArray();
+        foreach (var view in new[] { "details", "trends", "teams" })
+        {
+            var request = Request(view);
+            if (request.IsTeams)
+                request = request with
+                {
+                    Roster = [.. contributors.Select(row => row.Identity), new("No activity", "zero@example.test", "zero")],
+                    RosterParentIndices = [null, 0, 0, 0, 0, 0]
+                };
+            var data = SnapshotForTest(request, open, completed, request.IsTeams ? unavailable : []);
+            var rows = ((System.Collections.IEnumerable)Call(new AnalysisOptions(), "BuildFeatureRegistryRows", data)!).Cast<object>()
+                .Select(row => (string)row.GetType().GetProperty("Name")!.GetValue(row)!).ToArray();
+            Require(rows.SequenceEqual(request.IsTeams ? [.. expected, "Membership unavailable"] : expected),
+                "Online summaries must sort by completed count, then open count, then name, with unavailable membership kept separate.");
+            var report = new ReportSnapshot { Request = request, AsOf = data.FinishedAt, FeatureRegistry = data };
+            var detail = Element(HtmlDetailedReportWriter.Write(report), "main");
+            var summary = detail.Descendants("table").Single(table => !table.Ancestors("details").Any(element =>
+                ((string?)element.Attribute("class"))?.Split(' ').Contains("report-context-details") == true)
+                && !table.Ancestors("div").Any(element => ((string?)element.Attribute("class"))?.Split(' ')
+                    .Contains("report-feature-pr-content") == true));
+            var names = summary.Element("tbody")!.Elements("tr").Select(row => row.Element("td")!.Value).SkipLast(1);
+            var reportOrder = request.IsTeams ? [.. expected, "No activity"] : expected;
+            Require(names.SequenceEqual(reportOrder),
+                "The detailed repository summary must sort by completions, opens and name, retaining zero-PR members and the final total.");
+            var headings = detail.Descendants("h3").Where(element => ((string?)element.Attribute("class"))?.Split(' ')
+                .Contains("report-person-heading") == true).Select(element => element.Value).ToArray();
+            Require(headings.Length == reportOrder.Length && headings.Zip(reportOrder).All(pair =>
+                pair.First.StartsWith("\U0001F464 " + (request.IsTeams ? "" : "Contributor: ") + pair.Second + " - ", StringComparison.Ordinal)),
+                "Detailed contributor sections must follow the same order as their summary without changing roster relationships.");
+            if (request.IsTeams)
+            {
+                var tables = Element(HtmlSummaryReportWriter.Write(report, "Feature_Detailed.html"), "body").Elements("table").ToArray();
+                Require(tables.Length == 2 && tables.All(table => table.Element("tbody")!.Elements("tr")
+                    .Select(row => row.Element("td")!.Value).SequenceEqual(reportOrder)),
+                    "Both summary-report contributor tables must match the detailed ordering and exclude unavailable membership counts.");
+            }
+        }
+
+        FeatureRegistryPullRequest PrFor(FeatureRegistryPullRequest template)
+        {
+            var id = nextId++;
+            return template with { Id = id, Title = $"Ordering PR {id}", Url = $"https://dev.azure.com/msdata/A365/_git/{RepositoryId}/pullrequest/{id}" };
+        }
+        static XElement Element(string html, string tag) => XElement.Parse(
+            html[html.IndexOf("<" + tag + ">", StringComparison.Ordinal)..(html.IndexOf("</" + tag + ">", StringComparison.Ordinal) + tag.Length + 3)]);
+    }
+
+    internal static FeatureRegistrySnapshot SnapshotForTest(ReportRequest request, ImmutableArray<FeatureRegistryPullRequest> open,
         ImmutableArray<FeatureRegistryPullRequest> completed, ImmutableArray<FeatureRegistryPullRequest> unattributed) =>
         (FeatureRegistrySnapshot)typeof(FeatureRegistrySnapshot).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
             .Single().Invoke([request, Start, End, open, completed, unattributed]);

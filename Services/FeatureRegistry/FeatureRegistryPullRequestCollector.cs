@@ -51,18 +51,32 @@ public sealed class FeatureRegistryPullRequestCollector(
             var matches = ReportIdentityMatcher.Matches(record.Attribution, request);
             var unresolved = !HasStrongIdentity(record.Attribution) || HasRosterEvidence(record.Attribution, request.Roster);
             if (!matches && !unresolved) continue;
-            var captured = request.IsTeams
-                ? record with { FileChanges = await CollectFilesAsync(http, endpoint, record.Id, inputBudget, cancellationToken) }
-                : record;
+            var captured = record with
+            {
+                WorkItemIds = await CollectWorkItemsAsync(http, endpoint, record.Id, inputBudget, cancellationToken),
+                FileChanges = request.IsTeams
+                    ? await CollectFilesAsync(http, endpoint, record.Id, inputBudget, cancellationToken) : null
+            };
             if (matches) included.Add(captured);
             else unattributed.Add(captured);
         }
+        var workItems = await FeatureRegistryWorkItemCollector.CollectAsync(
+            http, included.Concat(unattributed), inputBudget, cancellationToken);
         var snapshot = new FeatureRegistrySnapshot(request, started, DateTimeOffset.UtcNow,
-            included.Where(pr => pr.Status == "active").OrderByDescending(pr => pr.CreatedAt).ThenBy(pr => pr.Id).ToImmutableArray(),
-            included.Where(pr => pr.Status == "completed").OrderByDescending(pr => pr.CompletedAt).ThenBy(pr => pr.Id).ToImmutableArray(),
-            unattributed.OrderBy(pr => pr.Id).ToImmutableArray());
+            included.Where(pr => pr.Status == "active").OrderByDescending(pr => pr.CreatedAt).ThenBy(pr => pr.Id).Select(CaptureWorkItems).ToImmutableArray(),
+            included.Where(pr => pr.Status == "completed").OrderByDescending(pr => pr.CompletedAt).ThenBy(pr => pr.Id).Select(CaptureWorkItems).ToImmutableArray(),
+            unattributed.OrderBy(pr => pr.Id).Select(CaptureWorkItems).ToImmutableArray());
         cancellationToken.ThrowIfCancellationRequested();
         return snapshot;
+
+        FeatureRegistryPullRequest CaptureWorkItems(FeatureRegistryPullRequest pr) => pr with
+        {
+            WorkItemIds = workItems[pr.Id].Ids, WorkItemDescendantsCaptured = true,
+            WorkItemDetails = workItems[pr.Id].WorkItems,
+            TitleWorkItemLookup = workItems[pr.Id].TitleLookup,
+            LinkedPullRequests = workItems[pr.Id].LinkedPullRequests,
+            UnavailableLinkedPullRequests = workItems[pr.Id].UnavailableLinkedPullRequests
+        };
 
         async Task CollectStatusAsync(string status)
         {
@@ -121,6 +135,30 @@ public sealed class FeatureRegistryPullRequestCollector(
                 status == "completed" ? Date(pr, "closedDate", prContext) : null,
                 $"{project}/_git/{Escape(repositoryId)}/pullrequest/{id}");
         }
+    }
+
+    private static async Task<ImmutableArray<int>> CollectWorkItemsAsync(AdoReportHttp http, string endpoint,
+        int prId, ReportInputBudget inputBudget, CancellationToken token)
+    {
+        var context = $"Feature Registry, PR {prId}, linked work items";
+        var response = await http.JsonAsync(HttpMethod.Get,
+            $"{endpoint}/pullrequests/{prId}/workitems?api-version=7.1", null, context, token);
+        if (Boolean(response, "isPartial", context) == true || Boolean(response, "isTruncated", context) == true)
+            throw Error(context, "The service returned a partial work item response.");
+        var values = Array(response, "value", context);
+        if (Integer(response, "count", context) != values.GetArrayLength())
+            throw Error(context, "The work item count does not match the response.");
+        var ids = new SortedSet<int>();
+        foreach (var value in values.EnumerateArray())
+        {
+            token.ThrowIfCancellationRequested();
+            var text = Text(value, "id", context);
+            if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0)
+                throw Error(context, "The linked work item ID must be a positive integer.");
+            inputBudget.Record(text);
+            ids.Add(id);
+        }
+        return ids.ToImmutableArray();
     }
 
     private static async Task<FeatureRegistryFileChanges> CollectFilesAsync(AdoReportHttp http, string endpoint,

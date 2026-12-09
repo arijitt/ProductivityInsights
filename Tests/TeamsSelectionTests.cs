@@ -22,6 +22,10 @@ public static class TeamsSelectionTests
         VerifyGitSelection("HDInsight", "HDInsight-Hilo", "master");
         VerifyGitSelection("A365", "SynapseES-Ev2", "main");
         VerifyGitSelection("A365", "OneInfra-Envy", "main");
+        VerifyGitSelection("Cosmos", "CosmosAnalytics", "main");
+        VerifyGitSelection("A365", "A365_RP", "master");
+        VerifyGitSelection("A365", "BBC-Billing", "master");
+        VerifyGitSelection("A365", "ArcadiaSparkPROD", "main");
         var component = new AnalysisOptions();
         VerifyAll(component);
         Require((string)Get(component, "selectedView")! == "details"
@@ -160,6 +164,10 @@ public static class TeamsSelectionTests
             $"{repository} must have exactly one source option, qualified by project and {branch} branch.");
         foreach (var view in new[] { "details", "trends", "teams" })
         {
+            var initial = new AnalysisOptions();
+            Set(initial, "selectedView", view);
+            Require(((List<string>)Get(initial, "SelectedGitSources")!).Contains(combination) == (view == "teams"),
+                $"{repository} must be selected by default only in Teams, not Details or Trends.");
             var component = PreparedComponent("gitCommits");
             Set(component, "selectedView", view);
             var chosen = new List<string> { combination };
